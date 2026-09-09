@@ -3,17 +3,18 @@
 #include "Type.hpp"
 #include "backend/lapack_wrapper.hpp"
 #include "backend/utils_internal_gpu/cuReduce_gpu.hpp"
+#include "backend/utils_internal_gpu/cuLibraryHandle_gpu.hpp"
 
 namespace cytnx {
 
   namespace linalg_internal {
-    using namespace std;
     void cuVectordot_internal_cd(boost::intrusive_ptr<Storage_base> &out,
                                  const boost::intrusive_ptr<Storage_base> &Lin,
                                  const boost::intrusive_ptr<Storage_base> &Rin,
                                  const unsigned long long &len, const bool &is_conj) {
-      cublasHandle_t cublasH = NULL;
-      checkCudaErrors(cublasCreate(&cublasH));
+      // Shared per-device handle (#1144): cublasCreate costs ~330 us per call,
+      // up to 20x the cost of the small GEMMs it wraps.
+      cublasHandle_t cublasH = utils_internal::get_cublas_handle();
 
       cuDoubleComplex *_out = (cuDoubleComplex *)out->data();
       cuDoubleComplex *_Lin = (cuDoubleComplex *)Lin->data();
@@ -31,7 +32,6 @@ namespace cytnx {
       cudaMemset(dacres, 0, sizeof(cuDoubleComplex) * TotSeg);
 
       while (remain != 0) {
-        cout << "cnt" << endl;
         if (remain >= INT_MAX)
           MAXX = INT_MAX;
         else
@@ -66,14 +66,14 @@ namespace cytnx {
       free(hacres);
       */
       cudaFree(dacres);
-      cublasDestroy(cublasH);
     }
     void cuVectordot_internal_cf(boost::intrusive_ptr<Storage_base> &out,
                                  const boost::intrusive_ptr<Storage_base> &Lin,
                                  const boost::intrusive_ptr<Storage_base> &Rin,
                                  const unsigned long long &len, const bool &is_conj) {
-      cublasHandle_t cublasH = NULL;
-      checkCudaErrors(cublasCreate(&cublasH));
+      // Shared per-device handle (#1144): cublasCreate costs ~330 us per call,
+      // up to 20x the cost of the small GEMMs it wraps.
+      cublasHandle_t cublasH = utils_internal::get_cublas_handle();
 
       cuFloatComplex *_out = (cuFloatComplex *)out->data();
       cuFloatComplex *_Lin = (cuFloatComplex *)Lin->data();
@@ -125,14 +125,14 @@ namespace cytnx {
       free(hacres);
       */
       cudaFree(dacres);
-      cublasDestroy(cublasH);
     }
     void cuVectordot_internal_d(boost::intrusive_ptr<Storage_base> &out,
                                 const boost::intrusive_ptr<Storage_base> &Lin,
                                 const boost::intrusive_ptr<Storage_base> &Rin,
                                 const unsigned long long &len, const bool &is_conj) {
-      cublasHandle_t cublasH = NULL;
-      checkCudaErrors(cublasCreate(&cublasH));
+      // Shared per-device handle (#1144): cublasCreate costs ~330 us per call,
+      // up to 20x the cost of the small GEMMs it wraps.
+      cublasHandle_t cublasH = utils_internal::get_cublas_handle();
 
       cytnx_double *_out = (cytnx_double *)out->data();
       cytnx_double *_Lin = (cytnx_double *)Lin->data();
@@ -155,10 +155,8 @@ namespace cytnx {
           MAXX = INT_MAX;
         else
           MAXX = remain;
-        // std::cout << cnt << std::endl;
         checkCudaErrors(
           cublasDdot(cublasH, MAXX, _Lin + bias, ONE, _Rin + bias, ONE, dacres + cnt));
-        // std::cout << cnt << std::endl;
         cnt++;
         //_out[0] += acres[0];
         remain -= MAXX;
@@ -170,7 +168,6 @@ namespace cytnx {
       } else {
         utils_internal::cuReduce_gpu(_out, dacres, TotSeg);
       }
-      // std::cout << "done" << std::endl;
       /*
       cytnx_double *hacres = (cytnx_double*)malloc(sizeof(cytnx_double)*TotSeg);
       cudaMemcpy((cytnx_double*)hacres,dacres,sizeof(cytnx_double)*TotSeg,cudaMemcpyDeviceToHost);
@@ -182,14 +179,14 @@ namespace cytnx {
       free(hacres);
       */
       cudaFree(dacres);
-      cublasDestroy(cublasH);
     }
     void cuVectordot_internal_f(boost::intrusive_ptr<Storage_base> &out,
                                 const boost::intrusive_ptr<Storage_base> &Lin,
                                 const boost::intrusive_ptr<Storage_base> &Rin,
                                 const unsigned long long &len, const bool &is_conj) {
-      cublasHandle_t cublasH = NULL;
-      checkCudaErrors(cublasCreate(&cublasH));
+      // Shared per-device handle (#1144): cublasCreate costs ~330 us per call,
+      // up to 20x the cost of the small GEMMs it wraps.
+      cublasHandle_t cublasH = utils_internal::get_cublas_handle();
 
       cytnx_float *_out = (cytnx_float *)out->data();
       cytnx_float *_Lin = (cytnx_float *)Lin->data();
@@ -236,13 +233,12 @@ namespace cytnx {
       free(hacres);
       */
       cudaFree(dacres);
-      cublasDestroy(cublasH);
     }
     void cuVectordot_internal_i64(boost::intrusive_ptr<Storage_base> &out,
                                   const boost::intrusive_ptr<Storage_base> &Lin,
                                   const boost::intrusive_ptr<Storage_base> &Rin,
                                   const unsigned long long &len, const bool &is_conj) {
-      cytnx_error_msg(1,
+      cytnx_error_msg(true,
                       "[ERROR][cuVectordot_internal_i64][FATAL Invalid internal call.] No internal "
                       "function for vectordot of int64 type.%s",
                       "\n");
@@ -251,7 +247,7 @@ namespace cytnx {
                                   const boost::intrusive_ptr<Storage_base> &Lin,
                                   const boost::intrusive_ptr<Storage_base> &Rin,
                                   const unsigned long long &len, const bool &is_conj) {
-      cytnx_error_msg(1,
+      cytnx_error_msg(true,
                       "[ERROR][cuVectordot_internal_u64][FATAL Invalid internal call.] No internal "
                       "function for vectordot of uint64 type.%s",
                       "\n");
@@ -260,7 +256,7 @@ namespace cytnx {
                                   const boost::intrusive_ptr<Storage_base> &Lin,
                                   const boost::intrusive_ptr<Storage_base> &Rin,
                                   const unsigned long long &len, const bool &is_conj) {
-      cytnx_error_msg(1,
+      cytnx_error_msg(true,
                       "[ERROR][cuVectordot_internal_i32][FATAL Invalid internal call.] No internal "
                       "function for vectordot of int32 type.%s",
                       "\n");
@@ -269,7 +265,7 @@ namespace cytnx {
                                   const boost::intrusive_ptr<Storage_base> &Lin,
                                   const boost::intrusive_ptr<Storage_base> &Rin,
                                   const unsigned long long &len, const bool &is_conj) {
-      cytnx_error_msg(1,
+      cytnx_error_msg(true,
                       "[ERROR][cuVectordot_internal_u32][FATAL Invalid internal call.] No internal "
                       "function for vectordot of uint32 type.%s",
                       "\n");
@@ -278,7 +274,7 @@ namespace cytnx {
                                   const boost::intrusive_ptr<Storage_base> &Lin,
                                   const boost::intrusive_ptr<Storage_base> &Rin,
                                   const unsigned long long &len, const bool &is_conj) {
-      cytnx_error_msg(1,
+      cytnx_error_msg(true,
                       "[ERROR][cuVectordot_internal_i16][FATAL Invalid internal call.] No internal "
                       "function for vectordot of int16 type.%s",
                       "\n");
@@ -287,7 +283,7 @@ namespace cytnx {
                                   const boost::intrusive_ptr<Storage_base> &Lin,
                                   const boost::intrusive_ptr<Storage_base> &Rin,
                                   const unsigned long long &len, const bool &is_conj) {
-      cytnx_error_msg(1,
+      cytnx_error_msg(true,
                       "[ERROR][cuVectordot_internal_u16][FATAL Invalid internal call.] No internal "
                       "function for vectordot of uint16 type.%s",
                       "\n");
@@ -296,7 +292,7 @@ namespace cytnx {
                                 const boost::intrusive_ptr<Storage_base> &Lin,
                                 const boost::intrusive_ptr<Storage_base> &Rin,
                                 const unsigned long long &len, const bool &is_conj) {
-      cytnx_error_msg(1,
+      cytnx_error_msg(true,
                       "[ERROR][cuVectordot_internal_b][FATAL Invalid internal call.] No internal "
                       "function for vectordot of bool type.%s",
                       "\n");

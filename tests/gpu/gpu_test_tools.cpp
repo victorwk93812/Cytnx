@@ -17,7 +17,7 @@
 #define RAND_MIN_VAL ((-1) * RAND_MAX_VAL)
 
 namespace cytnx {
-  namespace TestTools {
+  namespace gpu_test {
 
     void TestFailMsg::AppendMsg(const std::string& fail_msg, const std::string& func_name,
                                 const int line) {
@@ -181,7 +181,8 @@ namespace cytnx {
 
     // Tensor
     // random initialize
-    void GetRandRange(const unsigned int dtype, cytnx_double* low_bd, cytnx_double* high_bd) {
+    static void GetRandRange(const unsigned int dtype, cytnx_double* low_bd,
+                             cytnx_double* high_bd) {
       if (dtype == Type.Void) return;
       switch (dtype) {
         case Type.Void:  // return directly
@@ -225,7 +226,7 @@ namespace cytnx {
                         ? Type.ComplexDouble
                         : Type.Double;
       Tensor tmp = Tensor(T.shape(), tmp_type, T.device());
-      random::Make_uniform(tmp, l_bd, h_bd, rand_seed);
+      random::uniform_(tmp, l_bd, h_bd, rand_seed);
       if (dtype == Type.Bool) {
         // bool type prepare:double in range (0, 2) -> uint32 [0, 1] ->bool
         //   bool type prepare:1.X -> 1 ->true; 0.X -> 0 ->false
@@ -459,9 +460,6 @@ namespace cytnx {
           if (ind2 < 0) {
             std::cout << "Qnum " << Ut1ptr->_inner_to_outer_idx[i]
                       << " not found in second tensor:" << std::endl;
-            // for  (int j = 0; j < blocks_num; j++) {
-            //   std::cout << "Qnum[" << j << "]: " << Ut2ptr->_inner_to_outer_idx[j] << std::endl;
-            // }
             return false;
           }
           // check blocks
@@ -498,9 +496,6 @@ namespace cytnx {
           if (ind2 < 0) {
             std::cout << "Qnum " << Ut1ptr->_inner_to_outer_idx[i] << " not found in second tensor."
                       << std::endl;
-            // for  (int j = 0; j < blocks_num; j++) {
-            //   std::cout << "Qnum[" << j << "]: " << Ut2ptr->_inner_to_outer_idx[j] << std::endl;
-            // }
             return false;
           }
           // check blocks
@@ -537,7 +532,7 @@ namespace cytnx {
                         ? Type.ComplexDouble
                         : Type.Double;
       UniTensor tmp = UT.astype(tmp_type);
-      random::Make_uniform(tmp, l_bd, h_bd, rand_seed);
+      random::uniform_(tmp, l_bd, h_bd, rand_seed);
       if (dtype == Type.Bool) {
         // bool type prepare:double in range (0, 2) -> uint32 [0, 1] ->bool
         //   bool type prepare:1.X -> 1 ->true; 0.X -> 0 ->false
@@ -594,5 +589,5 @@ namespace cytnx {
       return shapes;
     }
 
-  }  // namespace TestTools
+  }  // namespace gpu_test
 }  // namespace cytnx

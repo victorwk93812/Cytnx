@@ -2,11 +2,6 @@
 
 #include <stack>
 
-using namespace std;
-
-#ifdef BACKEND_TORCH
-#else
-
 namespace cytnx {
   void ContractionTree::build_default_contraction_tree() {
     this->reset_contraction_order();
@@ -30,7 +25,6 @@ namespace cytnx {
 
     if (!nodes_container.empty()) {
       auto root = nodes_container.back();
-      // std::cout << "Setting root pointers from " << root->name << std::endl;
       root->set_root_ptrs();
     }
   }
@@ -44,14 +38,14 @@ namespace cytnx {
                     "\n");
     cytnx_error_msg(
       tokens.size() == 0,
-      "[ERROR][ContractionTree][build_contraction_order_by_tokens] cannot have empty tokens.%s",
+      "[ERROR][ContractionTree][build_contraction_order_by_tokens] Cannot have empty tokens.%s",
       "\n");
 
-    stack<std::shared_ptr<Node>> stk;
+    std::stack<std::shared_ptr<Node>> stk;
     std::shared_ptr<Node> left, right;
-    stack<char> operators;
+    std::stack<char> operators;
     char topc;
-    size_t pos = 0;
+    std::size_t pos = 0;
     std::string tok;
 
     // evaluate each token, and construct the Contraction Tree.
@@ -60,14 +54,10 @@ namespace cytnx {
                                  // change address.
     for (cytnx_uint64 i = 0; i < tokens.size(); i++) {
       tok = str_strip(tokens[i]);  // remove space.
-      // cout << tokens[i] << "|" << tok << "|" << endl;
       if (tok.length() == 0) continue;
-      // cout << tok << "|";
       if (tok == "(") {
         operators.push(tok.c_str()[0]);
-        // cout << "put(" << endl;
       } else if (tok == ")") {
-        // cout << "put)-->";
         if (!operators.empty()) {
           topc = operators.top();
           while ((topc != '(')) {
@@ -85,10 +75,8 @@ namespace cytnx {
               break;
           }
         }
-        // cout << endl;
         operators.pop();  // discard the '('
       } else if (tok == ",") {
-        // cout << "put,-->";
         if (!operators.empty()) {
           topc = operators.top();
           while ((topc != '(') && (topc != ')')) {
@@ -106,13 +94,12 @@ namespace cytnx {
               break;
           }
         }
-        // cout << endl;
         operators.push(',');
       } else {
         cytnx_uint64 idx;
         try {
           idx = name2pos.at(tok);
-        } catch (std::out_of_range) {
+        } catch (const std::out_of_range &) {
           cytnx_error_msg(true,
                           "[ERROR][ContractionTree][build_contraction_order_by_token] tokens "
                           "contain invalid TN name: %s ,which is not previously defined. \n",
@@ -134,14 +121,6 @@ namespace cytnx {
       this->nodes_container.push_back(new_node);
       stk.push(this->nodes_container.back());
     }
-    /*
-    cout << "============" << endl;
-    for(int i=0;i<this->nodes_container.size();i++){
-        cout << this->nodes_container[i].name << endl;
-    }
-    cout << "============" << endl;
-    */
   }
 
 }  // namespace cytnx
-#endif

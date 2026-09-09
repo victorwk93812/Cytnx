@@ -9,13 +9,9 @@
 #include "Tensor.hpp"
 #include <iomanip>
 
-#ifdef BACKEND_TORCH
-#else
-
 namespace cytnx {
   namespace linalg {
     typedef Accessor ac;
-    using namespace std;
 
     void _Lanczos_Gnd_general(std::vector<Tensor> &out, LinOp *Hop, const Tensor &Tin,
                               const bool &is_V, const double &CvgCrit, const unsigned int &Maxiter,
@@ -23,7 +19,7 @@ namespace cytnx {
       out.clear();
       //[require] Tin should be provided!
 
-      Tensor psi_1 = Tin.clone() / Tin.Norm();
+      Tensor psi_1 = Tin.clone() / double(Tin.norm());
 
       Tensor psi_0;  // = cytnx::zeros({psi_1.shape()[0]},psi_1.dtype(),Tin.device());
       Tensor new_psi;
@@ -43,12 +39,9 @@ namespace cytnx {
       new_psi = Hop->matvec(psi_1);
 
       As(0) = linalg::Vectordot(new_psi, psi_1, true).item();
-      // cout << (new_psi);
       new_psi -= As(0) * psi_1;
-      // cout << (new_psi);
-      // exit(1);
 
-      Bs(0) = new_psi.Norm();
+      Bs(0) = double(new_psi.norm());
 
       psi_0 = psi_1;
       new_psi /= Bs(0);
@@ -62,9 +55,7 @@ namespace cytnx {
 
       // iteration LZ:
       for (unsigned int i = 1; i < Maxiter; i++) {
-        // cout << "iter:" << i << "print Hv" << endl;
         new_psi = Hop->matvec(psi_1);  //- Bs(i-1)*psi_0;
-        // cout << new_psi << endl;
 
         As.append(linalg::Vectordot(new_psi, psi_1, true).item());
 
@@ -81,7 +72,7 @@ namespace cytnx {
           std::cout << "Lanczos continues automatically." << std::endl;
           break;
         }
-        auto tmp = new_psi.Norm().item();
+        double tmp = double(new_psi.norm());
         Bs.append(tmp);
         if (tmp == 0) {
           cvg_fin = true;
@@ -107,8 +98,6 @@ namespace cytnx {
 
       }  // iteration
 
-      // cout << As << endl;
-
       if (cvg_fin == false) {
         cytnx_warning_msg(true,
                           "[WARNING] iteration not converge after Maxiter!.\n :: Note :: ignore if "
@@ -124,7 +113,7 @@ namespace cytnx {
         tmpEsVs.pop_back();
 
         // restarted again, and evaluate the vectors on the fly:
-        psi_1 = Tin.clone() / Tin.Norm();
+        psi_1 = Tin.clone() / double(Tin.norm());
         eV = kryVg(0) * psi_1;
         new_psi = Hop->matvec(psi_1) - As(0) * psi_1;
 
@@ -170,10 +159,7 @@ namespace cytnx {
         //-------------------------------------------------
         new_psi = Hop->matvec(psi_1);
         As(0) = linalg::Vectordot(new_psi,psi_1).item<double>();
-        //cout << (new_psi);
         new_psi -= As(0)*psi_1;
-        //cout << (new_psi);
-        //exit(1);
 
         Bs(0) = new_psi.Norm();
         psi_0 = psi_1;
@@ -282,12 +268,8 @@ namespace cytnx {
         // i=0
         //-------------------------------------------------
         new_psi = Hop->matvec(psi_1).astype(Type.Float);
-        //cout << Scalar(linalg::Vectordot(new_psi,psi_1).item()) << endl;
         As(0) = linalg::Vectordot(new_psi,psi_1).item();
-        //cout << (new_psi);
         new_psi -= As(0)*psi_1;
-        //cout << (new_psi);
-        //exit(1);
 
         Bs(0) = new_psi.Norm();
         psi_0 = psi_1;
@@ -391,7 +373,6 @@ namespace cytnx {
       // check criteria and maxiter:
       cytnx_error_msg(CvgCrit <= 0, "[ERROR][Lanczos] converge criteria must >0%s", "\n");
       cytnx_error_msg(Maxiter < 2, "[ERROR][Lanczos] Maxiter must >1%s", "\n");
-      // cout << Tin << endl;
 
       // check Tin should be rank-1:
       Tensor v0;
@@ -450,5 +431,3 @@ namespace cytnx {
 
   }  // namespace linalg
 }  // namespace cytnx
-
-#endif

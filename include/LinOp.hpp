@@ -13,8 +13,6 @@
 #include "Tensor.hpp"
 #include "UniTensor.hpp"
 
-#ifdef BACKEND_TORCH
-#else
 namespace cytnx {
 
   class LinOp {
@@ -89,7 +87,7 @@ namespace cytnx {
             cytnx_error_msg(dtype<1 || dtype >= N_Type,"[ERROR] invalid dtype.%s","\n");
             this->_dtype = dtype;
         }else{
-            cytnx_error_msg(true,"[ERROR] cannot specify func with type=mv_elem%s. use set_elem
+            cytnx_error_msg(true,"[ERROR] Cannot specify func with type=mv_elem%s. use set_elem
     instead.","\n");
         }
     };
@@ -172,7 +170,5 @@ namespace cytnx {
   };
 
 }  // namespace cytnx
-
-#endif  // BACKEND_TORCH
 
 #endif  // CYTNX_LINOP_H_

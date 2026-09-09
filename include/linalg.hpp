@@ -8,15 +8,20 @@
 #include "cytnx_error.hpp"
 #include "random.hpp"
 
-#ifdef BACKEND_TORCH
-#else
+#include <functional>
+#include <type_traits>
 
-  #include <functional>
-
-  #include "backend/Scalar.hpp"
-  #include "backend/Storage.hpp"
+#include "backend/Scalar.hpp"
+#include "backend/Storage.hpp"
 
 namespace cytnx {
+
+  // The scalar-like operand concepts (cytnx_scalar_value, cytnx_scalar_like,
+  // cytnx_unitensor_scalar_like) are defined in Tensor.hpp, which this header includes. They must
+  // be declared there because cytnx_scalar_like names Tensor::Tproxy, and because Tensor.hpp
+  // forward-declares the constrained `Tensor <op> T` operators -- those forward declarations have
+  // to carry the identical constraint or they form a distinct, unconstrained overload set
+  // (#1003, operator hygiene -- Ian's note).
 
   /**
    * @brief The addition operator between two UniTensor.
@@ -27,6 +32,20 @@ namespace cytnx {
    * @return [UniTensor] The result of the addition.
    * @pre \p Lt and \p Rt must have the same shape.
    * @see linalg::Add(const cytnx::UniTensor &Lt, const cytnx::UniTensor &Rt)
+   * @note internal/advanced: not a TN operation; python surface removed per #934
+   * (decision record 2026-07-06). This note is the canonical rationale for every
+   * UniTensor-vs-UniTensor elementwise arithmetic entry point: the free operators in
+   * this header ('+', '-', '*', '/') and the UniTensor::Add/Sub/Mul/Div member
+   * functions (in-place and out-of-place). The python UniTensor dunders raise
+   * TypeError for the UniTensor-vs-UniTensor case (see pybind/unitensor_py.cpp,
+   * raise_unitensor_elementwise_removed) while the C++ layer remains. operator+ and
+   * operator- are load-bearing: src/linalg/Lanczos_Gnd_Ut.cpp and
+   * src/linalg/Lanczos_Exp.cpp use them as genuine Krylov-subspace vector-space
+   * arithmetic (axpy) inside the solvers backing linalg::Lanczos(method="Gnd") and
+   * linalg::Lanczos_Exp(). operator* (elementwise/Hadamard product) and operator/
+   * (elementwise division) are basis-dependent, have no tensor-network meaning, and
+   * no in-tree C++ caller as of the audit; they are kept un-deprecated only because
+   * the removal task's scope was the python surface.
    */
   cytnx::UniTensor operator+(const cytnx::UniTensor &Lt, const cytnx::UniTensor &Rt);
 
@@ -39,7 +58,7 @@ namespace cytnx {
    * @return [UniTensor] The result of the addition.
    * @see linalg::Add(const T &lc, const cytnx::UniTensor &Rt)
    */
-  template <class T>
+  template <cytnx_unitensor_scalar_like T>
   cytnx::UniTensor operator+(const T &lc, const cytnx::UniTensor &Rt);
 
   /**
@@ -51,7 +70,7 @@ namespace cytnx {
    * @return [UniTensor] The result of the addition.
    * @see linalg::Add(const cytnx::UniTensor &Lt, const T &rc)
    */
-  template <class T>
+  template <cytnx_unitensor_scalar_like T>
   cytnx::UniTensor operator+(const cytnx::UniTensor &Lt, const T &rc);
 
   /**
@@ -63,6 +82,9 @@ namespace cytnx {
    * @return [UniTensor] The result of the subtraction.
    * @pre \p Lt and \p Rt must have the same shape.
    * @see linalg::Sub(const cytnx::UniTensor &Lt, const cytnx::UniTensor &Rt)
+   * @note internal/advanced: not a TN operation; python surface removed per #934;
+   * see operator+(const cytnx::UniTensor &Lt, const cytnx::UniTensor &Rt) for the
+   * full rationale.
    */
   cytnx::UniTensor operator-(const cytnx::UniTensor &Lt, const cytnx::UniTensor &Rt);
 
@@ -75,7 +97,7 @@ namespace cytnx {
    * @return [UniTensor] The result of the subtraction.
    * @see linalg::Sub(const T &lc, const cytnx::UniTensor &Rt)
    */
-  template <class T>
+  template <cytnx_unitensor_scalar_like T>
   cytnx::UniTensor operator-(const T &lc, const cytnx::UniTensor &Rt);
 
   /**
@@ -87,7 +109,7 @@ namespace cytnx {
    * @return [UniTensor] The result of the subtraction.
    * @see linalg::Sub(const cytnx::UniTensor &Lt, const T &rc)
    */
-  template <class T>
+  template <cytnx_unitensor_scalar_like T>
   cytnx::UniTensor operator-(const cytnx::UniTensor &Lt, const T &rc);
 
   /**
@@ -99,6 +121,9 @@ namespace cytnx {
    * @return [UniTensor] The result of the multiplication.
    * @pre \p Lt and \p Rt must have the same shape.
    * @see linalg::Mul(const cytnx::UniTensor &Lt, const cytnx::UniTensor &Rt)
+   * @note internal/advanced: not a TN operation; python surface removed per #934;
+   * see operator+(const cytnx::UniTensor &Lt, const cytnx::UniTensor &Rt) for the
+   * full rationale.
    */
   cytnx::UniTensor operator*(const cytnx::UniTensor &Lt, const cytnx::UniTensor &Rt);
 
@@ -111,7 +136,7 @@ namespace cytnx {
    * @return [UniTensor] The result of the multiplication.
    * @see linalg::Mul(const T &lc, const cytnx::UniTensor &Rt)
    */
-  template <class T>
+  template <cytnx_unitensor_scalar_like T>
   cytnx::UniTensor operator*(const T &lc, const cytnx::UniTensor &Rt);
 
   /**
@@ -123,7 +148,7 @@ namespace cytnx {
    * @return [UniTensor] The result of the multiplication.
    * @see linalg::Mul(const cytnx::UniTensor &Lt, const T &rc)
    */
-  template <class T>
+  template <cytnx_unitensor_scalar_like T>
   cytnx::UniTensor operator*(const cytnx::UniTensor &Lt, const T &rc);
 
   /**
@@ -135,6 +160,9 @@ namespace cytnx {
    * @return [UniTensor] The result of the division.
    * @pre \p Lt and \p Rt must have the same shape.
    * @see linalg::Div(const cytnx::UniTensor &Lt, const cytnx::UniTensor &Rt)
+   * @note internal/advanced: not a TN operation; python surface removed per #934;
+   * see operator+(const cytnx::UniTensor &Lt, const cytnx::UniTensor &Rt) for the
+   * full rationale.
    */
   cytnx::UniTensor operator/(const cytnx::UniTensor &Lt, const cytnx::UniTensor &Rt);
 
@@ -147,7 +175,7 @@ namespace cytnx {
    * @return [UniTensor] The result of the division.
    * @see linalg::Div(const T &lc, const cytnx::UniTensor &Rt)
    */
-  template <class T>
+  template <cytnx_unitensor_scalar_like T>
   cytnx::UniTensor operator/(const T &lc, const cytnx::UniTensor &Rt);
 
   /**
@@ -159,7 +187,7 @@ namespace cytnx {
    * @return [UniTensor] The result of the division.
    * @see linalg::Div(const cytnx::UniTensor &Lt, const T &rc)
    */
-  template <class T>
+  template <cytnx_unitensor_scalar_like T>
   cytnx::UniTensor operator/(const cytnx::UniTensor &Lt, const T &rc);
 
   /**
@@ -183,7 +211,7 @@ namespace cytnx {
    * @return [UniTensor] The result of the modulo.
    * @see linalg::Mod(const T &lc, const cytnx::UniTensor &Rt)
    */
-  template <class T>
+  template <cytnx_scalar_value T>
   cytnx::UniTensor operator%(const T &lc, const cytnx::UniTensor &Rt);
 
   /**
@@ -195,7 +223,7 @@ namespace cytnx {
    * @return [UniTensor] The result of the modulo.
    * @see linalg::Mod(const cytnx::UniTensor &Lt, const T &rc)
    */
-  template <class T>
+  template <cytnx_scalar_value T>
   cytnx::UniTensor operator%(const cytnx::UniTensor &Lt, const T &rc);
 
   /**
@@ -700,27 +728,6 @@ namespace cytnx {
     std::vector<cytnx::UniTensor> Svd(const cytnx::UniTensor &Tin, const bool &is_UvT = true);
 
     /**
-    @brief Perform randomized Singular-Value decomposition on a UniTensor using the ?gesvd method.
-    @details A randomized SVD of a UniTensor Tin; uses randomized isometries. The result will depend
-    on the rowrank of the UniTensor \p Tin.
-    @param[in] Tin a UniTensor, with the correct rowrank set to interpret it as a matrix
-    @param[in] keepdim the number of singular values to keep. Note that this is the size of the
-    subspace, and the smallest singular values are less reliable. Use truncation with oversampling.
-    @param[in] is_U if \em true, the left-unitary UniTensor U (isometry) is returned.
-    @param[in] is_vT if \em true, the right-unitary UniTensor vT (isometry) is returned.
-    @param[in] power_iteration number of iterations for the power method: Y = (A *
-    Adag)^power_iteration * A * Tin
-    @param[in] seed the seed for the random generator. [Default] Using device entropy.
-    @see Rand_isometry(const Tensor &Tin, const cytnx_uint64 &keepdim, const cytnx_uint64
-    &power_iteration, const unsigned int &seed)
-    @see Gesvd(const UniTensor &Tin, const bool &is_U, const bool &is_vT)
-    */
-    std::vector<cytnx::UniTensor> Rsvd(const cytnx::UniTensor &Tin, cytnx_uint64 keepdim,
-                                       bool is_U = true, bool is_vT = true,
-                                       cytnx_uint64 power_iteration = 2,
-                                       unsigned int seed = random::__static_random_device());
-
-    /**
     @brief Perform Singular-Value decomposition on a UniTensor using ?gesvd method.
     @details This function performs the Singular-Value decomposition on a UniTensor \p Tin.
     The result will depend on the rowrank of the UniTensor \p Tin. For more details, please
@@ -774,10 +781,10 @@ namespace cytnx {
      * @param[in] err the cutoff error (the singular values smaller than \p err will be truncated.)
      * @param[in] is_UvT if \em true, the left- and right- unitary UniTensors (isometries) are
      * returned.
-     * @param[in] return_err whether the error shall be returned. If \p return_err is \em true, then
-     * the largest error will be pushed back to the vector (The smallest singular value in the
-     * return singular values matrix \f$ S \f$.) If \p return_err is a \em positive int, then the
-     * full list of truncated singular values will be returned.
+     * @param[in] return_err selects the truncation information appended to the result: 0 appends
+     * nothing; 1 appends a rank-0 tensor containing the largest discarded singular value, or zero
+     * if none were discarded; >1 appends a rank-1 tensor containing all discarded singular values
+     * in descending order, empty if none were discarded.
      * @return
      * @parblock
      * [std::vector<Tensors>]
@@ -837,14 +844,14 @@ namespace cytnx {
       std::vector<cytnx_uint64> min_blockdim, const double &err = 0., const bool &is_U = true,
       const bool &is_vT = true, const unsigned int &return_err = 0, const cytnx_uint64 &mindim = 1);
 
-    // Rsvd_truncate:
+    // Rsvd:
     //==================================================
     /**
-     * @brief Perform a truncated Singular-Value decomposition of a UniTensor.
-    @details This function will perform a truncated Singular-Value decomposition
+     * @brief Perform a randomized truncated Singular-Value decomposition of a UniTensor.
+    @details This function will perform a randomized truncated Singular-Value decomposition
     of a UniTensor. It uses the ?gesvd method for the SVD. It will perform the randomized
     SVD first, and then truncate the singular values to the given cutoff \p err. That means, given a
-    UniYrndot \p Tin as \f$ M \f$, then the result will be: \f[ M = U S V^\dagger, \f] where \f$ S
+    UniTensor \p Tin as \f$ M \f$, then the result will be: \f[ M = U S V^\dagger, \f] where \f$ S
     \f$ is a singular values matrix with the singular values truncated to the given cutoff \p err.
     The dimension of \f$ S \f$ is at most \p keepdim.
 
@@ -859,14 +866,18 @@ namespace cytnx {
     @param[in] keepdim the number (at most) of singular values to keep.
     @param[in] err the cutoff error (the singular values smaller than \p err will be truncated.)
     @param[in] is_UvT if \em true, the left- and right- unitary matrices (isometries) are returned.
-    @param[in] return_err whether the error shall be returned. If \p return_err is \em true, then
-    the largest error will be pushed back to the vector (The smallest singular value in the return
-    singular values matrix \f$ S \f$.) If \p return_err is a \em positive int, then the
-    full list of truncated singular values will be returned.
-    @param[in] oversampling_summand the randomized SVD computes (1 + oversampling_fact) * keepdim +
-    oversampling_summand before further truncating to keepdim
-    @param[in] oversampling_fact the randomized SVD computes (1 + oversampling_fact) * keepdim +
-    oversampling_summand before further truncating to keepdim
+    @param[in] return_err selects the truncation information appended to the result: 0 appends
+    nothing; 1 appends a rank-0 tensor containing the largest discarded singular value, or zero if
+    none were discarded; >1 appends a rank-1 tensor containing all discarded singular values in
+    descending order, empty if none were discarded.
+    @param[in] mindim at least this many singular values are kept in total. For a per-block lower
+    bound (which also acts as the per-block sampling floor of the randomized SVD), use the
+    overload that takes a \p min_blockdim vector.
+    @param[in] oversampling_summand the randomized SVD computes [(1 + oversampling_factor) *
+    keepdim*d/D + oversampling_summand] singular values in each block before further truncating,
+    where d is the block dimension and D the full tensor dimension (each being the minimum of row
+    and column dimension of the block or tensor respectively).
+    @param[in] oversampling_factor see oversampling_summand
     @param[in] power_iteration number of iterations for the power method: Y = (A *
     Adag)^power_iteration * A * Tin
     @param[in] seed the seed for the random generator. [Default] Using device entropy.
@@ -879,19 +890,53 @@ namespace cytnx {
     back to the vector.
     4. If \p return_err is true, then the error will be pushed back to the vector.
     @endparblock
-    @pre The input tensor should be a rank-2 tensor (matrix).
-    @see Rsvd(const Tensor &Tin, const cytnx_uint64 &keepdim, const bool &is_U, const bool &is_vT,
-    const cytnx_uint64 &power_iteration, const unsigned int &seed);
-    @see Gesvd_truncate(const cytnx::UniTensor &Tin, const cytnx_uint64 &keepdim, const double &err,
-    const bool &is_U, const bool &is_vT, const unsigned int &return_err, const cytnx_uint64
-    &mindim);
+    @pre The rowrank and permutation must be set accordingly for a matrix interpretation of the
+    UniTensor.
+    @see Gesvd_truncate();
     @note Uses a full Gesvd if keepdim is as large as the rank of the tensor
     */
-    std::vector<cytnx::UniTensor> Rsvd_truncate(
-      const cytnx::UniTensor &Tin, cytnx_uint64 keepdim, double err = 0., bool is_U = true,
-      bool is_vT = true, unsigned int return_err = 0, cytnx_uint64 mindim = 1,
-      cytnx_uint64 oversampling_summand = 10, double oversampling_factor = 1.,
-      cytnx_uint64 power_iteration = 0, unsigned int seed = random::__static_random_device());
+    std::vector<cytnx::UniTensor> Rsvd(const cytnx::UniTensor &Tin, cytnx_uint64 keepdim,
+                                       double err = 0., bool is_U = true, bool is_vT = true,
+                                       unsigned int return_err = 0, cytnx_uint64 mindim = 1,
+                                       cytnx_uint64 oversampling_summand = 10,
+                                       double oversampling_factor = 1.,
+                                       cytnx_uint64 power_iteration = 0,
+                                       unsigned int seed = random::__static_random_device());
+
+    /**
+     * @brief Perform a truncated Singular-Value decomposition of a UniTensor and keep at most
+     * \p min_blockdim singular values in each block.
+     * @details For each block, the minimum dimension can be chosen for the truncation. This can be
+     * helpful to avoid loosing symmetry sectors in the truncated SVD. For more details, please
+     * refer to the documentation of the function \ref Rsvd(const cytnx::UniTensor &Tin,
+     * cytnx_uint64 keepdim, double err = 0., bool is_U = true, bool is_vT = true, unsigned int
+     * return_err = 0, cytnx_uint64 mindim = 1, cytnx_uint64 oversampling_summand = 10, double
+     * oversampling_factor = 1., cytnx_uint64 power_iteration = 0, unsigned int seed =
+     * random::__static_random_device()).
+     *
+     * The truncation order is as following (later constraints might be violated by previous
+     * ones):<br> 1) Keep the largest \p min_blockdim singular values in each block; reduce \p
+     * keepdim and \p mindim by the number of already kept singular values<br> 2) Keep at most \p
+     * keepdim singular values; there might be an exception in case of exact degeneracies where more
+     * singular values are kept<br> 3) Keep at least \p mindim singular values;<br> 4) Drop all
+     * singular values smaller than \p err (no normalization applied to the singular values)
+     *
+     * @param[in] min_blockdim a vector containing the minimum dimension of each block;
+     * alternatively, a vector with only one element can be given to have the same min_blockdim for
+     * each block
+     * @see Rsvd(const cytnx::UniTensor &Tin, cytnx_uint64 keepdim, double err = 0., bool is_U =
+     * true, bool is_vT = true, unsigned int return_err = 0, cytnx_uint64 mindim = 1, cytnx_uint64
+     * oversampling_summand = 10, double oversampling_factor = 1., cytnx_uint64 power_iteration = 0,
+     * unsigned int seed = random::__static_random_device())
+     */
+    std::vector<cytnx::UniTensor> Rsvd(const cytnx::UniTensor &Tin, cytnx_uint64 keepdim,
+                                       const std::vector<cytnx_uint64> min_blockdim,
+                                       double err = 0., bool is_U = true, bool is_vT = true,
+                                       unsigned int return_err = 0, cytnx_uint64 mindim = 1,
+                                       cytnx_uint64 oversampling_summand = 10,
+                                       double oversampling_factor = 1.,
+                                       cytnx_uint64 power_iteration = 0,
+                                       unsigned int seed = random::__static_random_device());
 
     std::vector<cytnx::UniTensor> Hosvd(
       const cytnx::UniTensor &Tin, const std::vector<cytnx_uint64> &mode,
@@ -939,17 +984,20 @@ namespace cytnx {
     cytnx::UniTensor ExpM(const cytnx::UniTensor &Tin);
 
     /**
-     * @deprecated This function is deprecated, please use
-     * Trace(const cytnx::UniTensor &Tin, const std::string &a, const std::string &b) instead.
+     * @brief Perform the trace over two legs of a UniTensor.
+     * @details This function performs the trace over two legs of a UniTensor \p Tin. The two legs
+     * are specified by the indices \p a and \p b.
+     * @see Trace(const cytnx::UniTensor &Tin, const std::string &a, const std::string &b)
+     * @warning It is recommended to use Trace(const cytnx::UniTensor &Tin, const std::string &a,
+     * const std::string &b) instead.
      */
     cytnx::UniTensor Trace(const cytnx::UniTensor &Tin, const cytnx_int64 &a = 0,
                            const cytnx_int64 &b = 1);
 
     /**
-     * @brief Perform trace over two legs of a UniTensor.
-     * @details This function performs trace over two legs of a UniTensor \p Tin. The two legs
-     * are specified by \p a and \p b. For more details, please refer to the documentation of the
-     * function Trace(const Tensor &Tin, const cytnx_int64 &a, const cytnx_int64 &b).
+     * @brief Perform the trace over two legs of a UniTensor.
+     * @details This function performs the trace over two legs of a UniTensor \p Tin. The two legs
+     * are specified by the labels \p a and \p b.
      * @see Trace(const Tensor &Tin, const cytnx_uint64 &a, const cytnx_uint64 &b)
      */
     cytnx::UniTensor Trace(const cytnx::UniTensor &Tin, const std::string &a, const std::string &b);
@@ -1190,8 +1238,12 @@ namespace cytnx {
      * Add(const T &lc, const Tensor &Rt),
      * Add(const Tensor &Lt, const T &rc),
      * operator+(const Tensor &Lt, const Tensor &Rt)
+     * @param[in] rhs_is_weak_scalar Internal flag set by the scalar in-place
+     * operators (`t op= scalar`) so the RHS follows numpy weak-scalar semantics
+     * (preserve \p Lt's dtype) instead of promoting; leave false for a
+     * genuine-tensor RHS, including a rank-0 tensor.
      */
-    void iAdd(Tensor &Lt, const Tensor &Rt);
+    void iAdd(Tensor &Lt, const Tensor &Rt, bool rhs_is_weak_scalar = false);
 
     // Sub:
     //==================================================
@@ -1290,8 +1342,12 @@ namespace cytnx {
      * Sub(const T &lc, const Tensor &Rt),
      * Sub(const Tensor &Lt, const T &rc),
      * operator-(const Tensor &Lt, const Tensor &Rt)
+     * @param[in] rhs_is_weak_scalar Internal flag set by the scalar in-place
+     * operators (`t op= scalar`) so the RHS follows numpy weak-scalar semantics
+     * (preserve \p Lt's dtype) instead of promoting; leave false for a
+     * genuine-tensor RHS, including a rank-0 tensor.
      */
-    void iSub(Tensor &Lt, const Tensor &Rt);
+    void iSub(Tensor &Lt, const Tensor &Rt, bool rhs_is_weak_scalar = false);
 
     // Mul:
     //==================================================
@@ -1390,8 +1446,12 @@ namespace cytnx {
      * Mul(const T &lc, const Tensor &Rt),
      * Mul(const Tensor &Lt, const T &rc),
      * operator*(const Tensor &Lt, const Tensor &Rt)
+     * @param[in] rhs_is_weak_scalar Internal flag set by the scalar in-place
+     * operators (`t op= scalar`) so the RHS follows numpy weak-scalar semantics
+     * (preserve \p Lt's dtype) instead of promoting; leave false for a
+     * genuine-tensor RHS, including a rank-0 tensor.
      */
-    void iMul(Tensor &Lt, const Tensor &Rt);
+    void iMul(Tensor &Lt, const Tensor &Rt, bool rhs_is_weak_scalar = false);
 
     // Div:
     //==================================================
@@ -1493,8 +1553,12 @@ namespace cytnx {
      * Div(const T &lc, const Tensor &Rt),
      * Div(const Tensor &Lt, const T &rc),
      * operator/(const Tensor &Lt, const Tensor &Rt)
+     * @param[in] rhs_is_weak_scalar Internal flag set by the scalar in-place
+     * operators (`t op= scalar`) so the RHS follows numpy weak-scalar semantics
+     * (preserve \p Lt's dtype) instead of promoting; leave false for a
+     * genuine-tensor RHS, including a rank-0 tensor.
      */
-    void iDiv(Tensor &Lt, const Tensor &Rt);
+    void iDiv(Tensor &Lt, const Tensor &Rt, bool rhs_is_weak_scalar = false);
 
     // Mod:
     //==================================================
@@ -1662,8 +1726,22 @@ namespace cytnx {
     and then calculate the frobenius norm.
     @param[in] Tl input Tensor
     @return Tensor
+    @deprecated Use norm(const Tensor&) instead, which returns a Scalar directly.
     */
-    Tensor Norm(const Tensor &Tl);
+    [[deprecated("use norm() (returns Scalar) instead")]] Tensor Norm(const Tensor &Tl);
+
+    // norm:
+    //=================================================
+    /**
+    @brief Calculate the norm of a tensor.
+    @details Same as Norm(const Tensor&), but returns a Scalar instead of a
+    rank-0 (shape {1}) Tensor. The Scalar carries the tensor's own precision (Float for
+    Float/ComplexFloat input, Double otherwise), so `x /= x.norm()` stays dtype-preserving
+    rather than promoting a Float tensor to Double.
+    @param[in] Tl input Tensor
+    @return Scalar
+    */
+    Scalar norm(const Tensor &Tl);
 
     // Norm:
     //=================================================
@@ -1675,8 +1753,22 @@ namespace cytnx {
     then calculate the frobenius norm.
     @param[in] uTl input UniTensor
     @return Tensor
+    @deprecated Use norm(const UniTensor&) instead, which returns a Scalar directly.
     */
-    Tensor Norm(const cytnx::UniTensor &uTl);
+    [[deprecated("use norm() (returns Scalar) instead")]] Tensor Norm(const cytnx::UniTensor &uTl);
+
+    // norm:
+    //=================================================
+    /**
+    @brief Calculate the norm of an UniTensor.
+    @details Same as Norm(const UniTensor&), but returns a Scalar instead of a
+    rank-0 (shape {1}) Tensor. The Scalar carries the UniTensor's own precision (Float for
+    Float/ComplexFloat input, Double otherwise), so `x /= x.norm()` stays dtype-preserving
+    rather than promoting a Float UniTensor to Double.
+    @param[in] uTl input UniTensor
+    @return Scalar
+    */
+    Scalar norm(const cytnx::UniTensor &uTl);
 
     // Det:
     //=================================================
@@ -1783,29 +1875,6 @@ namespace cytnx {
     */
     std::vector<Tensor> Gesvd(const Tensor &Tin, const bool &is_U = true, const bool &is_vT = true);
 
-    // Rsvd:
-    //==================================================
-    /**
-    @brief Perform randomized Singular-Value decomposition on a rank-2 Tensor (a @em matrix) using
-    the ?gesvd method.
-    @details A randomized SVD of a matrix Tin; uses randomized isometries.
-    @param[in] keepdim the number of singular values to keep. Note that this is the size of the
-    subspace, and the smallest singular values are less reliable. Use truncation with oversampling.
-    @param[in] is_U if \em true, the left-unitary UniTensor U (isometry) is returned.
-    @param[in] is_vT if \em true, the right-unitary UniTensor vT (isometry) is returned.
-    @param[in] power_iteration number of iterations for the power method: Y = (A *
-    Adag)^power_iteration * A * Tin
-    @param[in] seed the seed for the random generator. [Default] Using device entropy.
-    @see Rsvd(const cytnx::UniTensor &Tin, const cytnx_uint64 &keepdim, const bool &is_U, const bool
-    &is_vT, const cytnx_uint64 &power_iteration, const unsigned int &seed);
-    @see Rand_isometry(const Tensor &Tin, const cytnx_uint64 &keepdim, const cytnx_uint64
-    &power_iteration, const unsigned int &seed)
-    @see Gesvd(const UniTensor &Tin, const bool &is_U, const bool &is_vT)
-    */
-    std::vector<Tensor> Rsvd(const Tensor &Tin, cytnx_uint64 keepdim, bool is_U = true,
-                             bool is_vT = true, cytnx_uint64 power_iteration = 2,
-                             unsigned int seed = random::__static_random_device());
-
     // Svd_truncate:
     //==================================================
     /**
@@ -1831,10 +1900,10 @@ namespace cytnx {
     @param[in] keepdim the number (at most) of singular values to keep.
     @param[in] err the cutoff error (the singular values smaller than \p err will be truncated.)
     @param[in] is_UvT if \em true, the left- and right- unitary matrices (isometries) are returned.
-    @param[in] return_err whether the error shall be returned. If \p return_err is \em true, then
-    the largest error will be pushed back to the vector (The smallest singular value in the return
-    singular values matrix \f$ S \f$.) If \p return_err is a \em positive int, then the
-    full list of truncated singular values will be returned.
+    @param[in] return_err selects the truncation information appended to the result: 0 appends
+    nothing; 1 appends a rank-0 tensor containing the largest discarded singular value, or zero if
+    none were discarded; >1 appends a rank-1 tensor containing all discarded singular values in
+    descending order, empty if none were discarded.
     @return
     @parblock
     [std::vector<Tensors>]
@@ -1857,7 +1926,7 @@ namespace cytnx {
                                      const unsigned int &return_err = 0,
                                      const cytnx_uint64 &mindim = 1);
 
-    // Rsvd_truncate:
+    // Rsvd:
     //==================================================
     /**
     @brief Perform a truncated Singular-Value decomposition of a rank-2 Tensor (a @em matrix).
@@ -1879,14 +1948,16 @@ namespace cytnx {
     @param[in] keepdim the number (at most) of singular values to keep.
     @param[in] err the cutoff error (the singular values smaller than \p err will be truncated.)
     @param[in] is_UvT if \em true, the left- and right- unitary matrices (isometries) are returned.
-    @param[in] return_err whether the error shall be returned. If \p return_err is \em true, then
-    the largest error will be pushed back to the vector (The smallest singular value in the return
-    singular values matrix \f$ S \f$.) If \p return_err is a \em positive int, then the
-    full list of truncated singular values will be returned.
-    @param[in] oversampling_summand the randomized SVD computes (1 + oversampling_fact) * keepdim +
-    oversampling_summand before further truncating to keepdim
-    @param[in] oversampling_fact the randomized SVD computes (1 + oversampling_fact) * keepdim +
-    oversampling_summand before further truncating to keepdim
+    @param[in] return_err selects the truncation information appended to the result: 0 appends
+    nothing; 1 appends a rank-0 tensor containing the largest discarded singular value, or zero if
+    none were discarded; >1 appends a rank-1 tensor containing all discarded singular values in
+    descending order, empty if none were discarded.
+    @param[in] mindim at least this many singular values are kept in total.
+    @param[in] oversampling_summand the randomized SVD computes [(1 + oversampling_factor) *
+    keepdim*d/D + oversampling_summand] singular values in each block before further truncating,
+    where d is the block dimension and D the full tensor dimension (each being the minimum of row
+    and column dimension of the block or tensor respectively).
+    @param[in] oversampling_factor see oversampling_summand
     @param[in] power_iteration number of iterations for the power method: Y = (A *
     Adag)^power_iteration * A * Tin
     @param[in] seed the seed for the random generator. [Default] Using device entropy.
@@ -1900,19 +1971,14 @@ namespace cytnx {
     4. If \p return_err is true, then the error will be pushed back to the vector.
     @endparblock
     @pre The input tensor should be a rank-2 tensor (matrix).
-    @see Rsvd(const Tensor &Tin, const cytnx_uint64 &keepdim, const bool &is_U, const bool &is_vT,
-    const cytnx_uint64 &power_iteration, const unsigned int &seed)
-    @see Gesvd_truncate(const Tensor &Tin, const cytnx_uint64 &keepdim, const double &err, const
-    bool &is_U, const bool &is_vT, const unsigned int &return_err, const cytnx_uint64 &mindim);
+    @see Gesvd_truncate();
     @note Uses a full Gesvd if keepdim is as large as the rank of the tensor
     */
-    std::vector<Tensor> Rsvd_truncate(const Tensor &Tin, cytnx_uint64 keepdim, double err = 0.,
-                                      bool is_U = true, bool is_vT = true,
-                                      unsigned int return_err = 0, cytnx_uint64 mindim = 1,
-                                      cytnx_uint64 oversampling_summand = 10,
-                                      double oversampling_factor = 1.,
-                                      cytnx_uint64 power_iteration = 0,
-                                      unsigned int seed = random::__static_random_device());
+    std::vector<Tensor> Rsvd(const Tensor &Tin, cytnx_uint64 keepdim, double err = 0.,
+                             bool is_U = true, bool is_vT = true, unsigned int return_err = 0,
+                             cytnx_uint64 mindim = 1, cytnx_uint64 oversampling_summand = 10,
+                             double oversampling_factor = 1., cytnx_uint64 power_iteration = 0,
+                             unsigned int seed = random::__static_random_device());
     // Gesvd_truncate:
     //==================================================
     /**
@@ -1922,10 +1988,10 @@ namespace cytnx {
     @param[in] keepdim the number (at most) of singular values to keep.
     @param[in] err the cutoff error (the singular values smaller than \p err will be truncated.)
     @param[in] is_UvT if \em true, the left- and right- unitary matrices (isometries) are returned.
-    @param[in] return_err whether the error shall be returned. If \p return_err is \em true, then
-    the largest error will be pushed back to the vector (The smallest singular value in the return
-    singular values matrix \f$ S \f$.) If \p return_err is a \em positive int, then the
-    full list of truncated singular values will be returned.
+    @param[in] return_err selects the truncation information appended to the result: 0 appends
+    nothing; 1 appends a rank-0 tensor containing the largest discarded singular value, or zero if
+    none were discarded; >1 appends a rank-1 tensor containing all discarded singular values in
+    descending order, empty if none were discarded.
     @return
     @parblock
     [std::vector<Tensors>]
@@ -2055,6 +2121,10 @@ namespace cytnx {
     \p is_V = @em true. Furthermore, if \p row_V = @em true, then the eigen vectors will be row
     form. Otherwise, the eigen vectors will be column form.
     @pre the \p Tin should be a square matrix.
+    @warning The returned eigenvectors \f$ V \f$ are in general only invertible, NOT unitary: the
+    reconstruction is \f$ M = V D V^{-1} \f$, not \f$ V D V^\dagger \f$. The underlying LAPACK geev
+    routine does not orthonormalize the eigenvectors, so \f$ V \f$ is generally non-unitary even
+    when \p Tin is Hermitian/normal. Use Eigh for a unitary eigen basis.
     */
     std::vector<Tensor> Eig(const Tensor &Tin, const bool &is_V = true, const bool &row_v = false);
 
@@ -2240,50 +2310,47 @@ namespace cytnx {
     \f[
         T_{o}[i] = e^{T_{i}[i]}
     \f]
-    Note that it will cast to Double type or ComplexDouble type.
+    The output preserves the input's floating precision (Float stays Float, Double stays Double,
+    ComplexFloat/ComplexDouble preserved); integer/bool inputs promote to Double.
     @param[in] Tin a Tensor
-    @return
-        [Double Tensor] or [ComplexDouble Tensor]
+    @return a Tensor with the same floating dtype as \p Tin (Double for integer/bool input)
 
     */
     Tensor Exp(const Tensor &Tin);
 
     /**
-    @brief Exponential all the element in Tensor.
-    @details This function will perform Exponential on all the elements in Tensor \p Tin.
-    That is, the output will be:
-    \f[
-        T_{o}[i] = e^{T_{i}[i]}
-    \f]
-    Note that it will cast to Float type or ComplexFloat type.
+    @brief Exponential all the element in Tensor (deprecated).
+    @details This function will perform Exponential on all the elements in Tensor \p Tin,
+    casting to Float type or ComplexFloat type.
     @param[in] Tin a Tensor
     @return
         [Float Tensor] or [ComplexFloat Tensor]
-
+    @deprecated Use Exp() instead, which is dtype-preserving (a Float input already yields a
+    Float result); for the old float-precision-forcing behavior use Exp(Tin.astype(Type.Float)).
     */
-    Tensor Expf(const Tensor &Tin);
+    [[deprecated("use Exp() (dtype-preserving) instead")]] Tensor Expf(const Tensor &Tin);
 
     /**
     @brief inplace perform Exponential on all the element in Tensor.
     @details This function will perform Exponential on all the elements in Tensor \p Tin.
     Furthermore,
         1. on return, the elements in Tin will be modified to it's exponetial value.
-        2. For Real, if the type is not Double, change the type of the input tensor to Double.
-        3. For Complex, if input is ComplexFloat, promote to ComplexDouble.
+        2. the floating precision is preserved (Float stays Float, Double stays Double); only
+           integer/bool inputs are promoted to Double.
+        3. Complex inputs keep their precision (ComplexFloat stays ComplexFloat).
     @param[in] Tin, the input Tensor.
     */
     void Exp_(Tensor &Tin);
 
     /**
-    @brief inplace perform Exponential on all the element in Tensor.
-    @details This function will perform Exponential on all the elements in Tensor \p Tin.
-    Furthermore,
-        1. on return, the elements in Tin will be modified to it's exponetial value.
-        2. For Real, if the type is not Float, change the type of the input tensor to Float.
-        3. For Complex, if input is ComplexDouble, promote to ComplexFloat.
+    @brief inplace perform Exponential on all the element in Tensor (deprecated).
+    @details This function will perform Exponential on all the elements in Tensor \p Tin,
+    casting the input to Float / ComplexFloat in place.
     @param[in] Tin, the input Tensor.
+    @deprecated Use Exp_() instead, which is dtype-preserving; for the old float-precision-forcing
+    behavior cast first (Tin.astype_(Type.Float)) then call Exp_().
     */
-    void Expf_(Tensor &Tin);
+    [[deprecated("use Exp_() (dtype-preserving) instead")]] void Expf_(Tensor &Tin);
 
     // Pow:
     //==================================================
@@ -2423,8 +2490,8 @@ namespace cytnx {
     @pre two tensor should on same device.
 
     */
-    Tensor Kron(const Tensor &Tl, const Tensor &Tr, const bool &Tl_pad_left = false,
-                const bool &Tr_pad_left = false);
+    Tensor Kron(const Tensor &lhs, const Tensor &rhs, bool lhs_pad_left = false,
+                bool rhs_pad_left = false);
 
     // Directsum:
     //==================================================
@@ -2493,8 +2560,8 @@ namespace cytnx {
     @param[in] k: Return k lowest eigen vector if is_V=True
     @param[in] throw_excp: Whether to throw exception when error occurs in Tridiag internal function
     @return
-        [vector<Tensor>] if is_V = True, the first tensor is the eigen value, and second tensor is
-    eigenvector of shape [k,L].
+        [std::vector<Tensor>] if is_V = True, the first tensor is the eigen value, and second tensor
+    is eigenvector of shape [k,L].
 
     @pre
         two Tensors must be Rank-1, with length of Diag = L and Sub_diag length = L-1.
@@ -2667,6 +2734,11 @@ namespace cytnx {
   creating a class that inherits LinOp (see LinOp for further details).
   2. If k is close to the dimension of the vector, the routine may return error (arpack routine -3).
  In such cases, it is recommended to use the linalg::Eig function directly.
+  3. For a fermionic (BlockFermionicUniTensor) input, the user-supplied LinOp::matvec MUST implement
+ the operator action with the correct fermionic signs (e.g. apply fermion_twists() to the
+ appropriate operand before the contraction). The iteration keeps every Krylov vector in the
+ physical (signflip-resolved) frame and the inner products are then correct automatically, but the
+ correctness of H|v> itself is entirely the LinOp's responsibility.
   @attention
   For the `which` equal to `SI` or `LI`, and the data type of LinOp is real rather than complex, the
  output
@@ -2802,6 +2874,11 @@ namespace cytnx {
   creating a class that inherits LinOp (see LinOp for further details).
   2. If k is close to the dimension of the vector, the routine may return error (arpack routine -3).
   In such cases, it is recommended to use the linalg::Eigh function directly.
+  3. For a fermionic (BlockFermionicUniTensor) input, the user-supplied LinOp::matvec MUST implement
+  the operator action with the correct fermionic signs (e.g. apply fermion_twists() to the
+  appropriate operand before the contraction). The iteration keeps every Krylov vector in the
+  physical (signflip-resolved) frame and the inner products are then correct automatically, but the
+  correctness of H|v> itself is entirely the LinOp's responsibility.
   @attention
   The input operator in LinOp must be Hermitian; otherwise, the simulation results will be
   incorrect.
@@ -3000,45 +3077,6 @@ namespace cytnx {
     std::vector<Tensor> Lstsq(const Tensor &A, const Tensor &b, const float &rcond = -1);
 
     /**
-    @brief Blas Axpy, performing \f$ a\textbf{x} + \textbf{y} \f$, inplacely.
-    @details
-    This function performs
-    \f[
-    a\textbf{x} + \textbf{y},
-    \f]
-    where \f$ \textbf{x},\textbf{y} \f$ are Tensor and \f$ a \f$ is a Scalar. The dtype of return
-    Tensor will be the strongest among \p x, \p y and \p a.
-    @param[in] a Scalar.
-    @param[in] x Tensor, can be any rank
-    @param[in] y Tensor, can be any rank
-    @return
-    [Tensor]
-    If \f$ \textbf{y} \f$ is not specify, then it performs \f$ a\textbf{x} \f$ -> return
-    @note This will return a new tensor.
-    */
-    Tensor Axpy(const Scalar &a, const Tensor &x, const Tensor &y = Tensor());
-
-    /**
-     * @brief Blas Axpy, performing \f$ \textbf{y} = a\textbf{x} + \textbf{y} \f$, inplacely.
-     * @details
-     * This function performs
-     * \f[
-     * \textbf{y} = a\textbf{x} + \textbf{y},
-     * \f]
-     * where \f$ \textbf{x},\textbf{y} \f$ are Tensor and a is a Scalar. The dtype of return
-     * Tensor will be the strongest among \p x, \p y and \p a.
-     * @param[in ] a Scalar.
-     * @param[in ] x Tensor, can be any rank
-     * @param[in ] y Tensor, can be any rank
-     * @return
-     * [Tensor]
-     * If \f$ \textbf{y} \f$ is not specify, then it performs \f$ a\textbf{x} \f$ -> return
-     * @note Compared to Axpy(const Scalar &a, const Tensor &x, const Tensor &y = Tensor()), this
-     * function will perform inplacely.
-     */
-    void Axpy_(const Scalar &a, const Tensor &x, Tensor &y);
-
-    /**
     @brief Blas Ger, performing return = a*vec(x)*vec(y)^T
     @details
         This function performs a*x*y^T where x,y are rank-1 Tensor with dimension nx and ny
@@ -3100,40 +3138,24 @@ namespace cytnx {
      * This function performs tensor type check and type conversion, then call the corresponding
      * blas function.
      *
-     * @param[in] m_array array of cytnx_int64, each element is the number of rows of \p a_tensors
-     * @param[in] n_array array of cytnx_int64, each element is the number of columns of \p
-     * b_tensors
-     * @param[in] k_array array of cytnx_int64, each element is the number of columns of \p
-     * a_tensors and the number of rows of \p b_tensors
-     * @param[in] alpha_array array of Scalar, each element is the scalar \p alpha
-     * @param[in] a_tensors array of Tensor, each element is a rank-2 Tensor with shape
-     * (m_array[i],k_array[i])
-     * @param[in] b_tensors array of Tensor, each element is a rank-2 Tensor with shape
-     * (k_array[i],n_array[i])
-     * @param[in] beta_array array of Scalar, each element is the scalar \p beta
-     * @param[in,out] c_tensors array of Tensor, each element is a rank-2 Tensor with shape
-     * (m_array[i],n_array[i]), \b{must be properly initialized with the correct shape}.
-     * @param[in] group_count cytnx_int64, the number of groups
+     * Matrices are grouped into \p group_size.size() groups. All matrices within a group must
+     * share the same m, n, k dimensions; the dimensions are inferred from the first matrix of
+     * each group. One alpha and one beta apply uniformly to every matrix in a group (matching
+     * MKL's gemm_batch contract). To use different scalars per matrix, place each matrix in its
+     * own group of size 1.
+     *
+     * @param[in] alpha_array array of Scalar, one per group
+     * @param[in] a_tensors array of rank-2 Tensors (left operand)
+     * @param[in] b_tensors array of rank-2 Tensors (right operand)
+     * @param[in] beta_array array of Scalar, one per group
+     * @param[in,out] c_tensors array of rank-2 Tensors (output, must be pre-allocated with correct
+     * shape)
      * @param[in] group_size array of cytnx_int64, each element is the number of matrices in each
      * group
      */
-    void Gemm_Batch(const std::vector<cytnx_int64> &m_array,
-                    const std::vector<cytnx_int64> &n_array,
-                    const std::vector<cytnx_int64> &k_array, const std::vector<Scalar> &alpha_array,
-                    const std::vector<Tensor> &a_tensors, const std::vector<Tensor> &b_tensors,
-                    const std::vector<Scalar> &beta_array, std::vector<Tensor> &c_tensors,
-                    const cytnx_int64 group_count, const std::vector<cytnx_int64> &group_size);
-
-    ///@cond
-    void __Gemm_Batch(const std::vector<char> &transa_array, const std::vector<char> &transb_array,
-                      const std::vector<blas_int> &m_array, const std::vector<blas_int> &n_array,
-                      const std::vector<blas_int> &k_array, const std::vector<Scalar> &alpha_array,
-                      const void **a_array, const void **b_array,
-                      const std::vector<Scalar> &beta_array, void **c_array,
-                      const blas_int group_count, const std::vector<blas_int> &group_size,
-                      const unsigned int dtype, const int device);
-
-    ///@endcond
+    void Gemm_Batch(const std::vector<Scalar> &alpha_array, const std::vector<Tensor> &a_tensors,
+                    const std::vector<Tensor> &b_tensors, const std::vector<Scalar> &beta_array,
+                    std::vector<Tensor> &c_tensors, const std::vector<cytnx_int64> &group_size);
 
   }  // namespace linalg
 
@@ -3159,7 +3181,7 @@ namespace cytnx {
    * @return [Tensor] the result of addition.
    * @see linalg::Add(const T &lc, const Tensor &Rt)
    */
-  template <class T>
+  template <cytnx_scalar_like T>
   Tensor operator+(const T &lc, const Tensor &Rt);
 
   /**
@@ -3171,7 +3193,7 @@ namespace cytnx {
    * @return [Tensor] the result of addition.
    * @see linalg::Add(const Tensor &Lt, const T &rc)
    */
-  template <class T>
+  template <cytnx_scalar_like T>
   Tensor operator+(const Tensor &Lt, const T &rc);
 
   //------------------------------------
@@ -3196,7 +3218,7 @@ namespace cytnx {
    * @return [Tensor] the result of subtraction.
    * @see linalg::Sub(const T &lc, const Tensor &Rt)
    */
-  template <class T>
+  template <cytnx_scalar_like T>
   Tensor operator-(const T &lc, const Tensor &Rt);
 
   /**
@@ -3208,7 +3230,7 @@ namespace cytnx {
    * @return [Tensor] the result of subtraction.
    * @see linalg::Sub(const Tensor &Lt, const T &rc)
    */
-  template <class T>
+  template <cytnx_scalar_like T>
   Tensor operator-(const Tensor &Lt, const T &rc);
 
   //-----------------------------------
@@ -3233,7 +3255,7 @@ namespace cytnx {
    * @return [Tensor] the result of multiplication.
    * @see linalg::Mul(const T &lc, const Tensor &Rt)
    */
-  template <class T>
+  template <cytnx_scalar_like T>
   Tensor operator*(const T &lc, const Tensor &Rt);
 
   /**
@@ -3245,7 +3267,7 @@ namespace cytnx {
    * @return [Tensor] the result of multiplication.
    * @see linalg::Mul(const Tensor &Lt, const T &rc)
    */
-  template <class T>
+  template <cytnx_scalar_like T>
   Tensor operator*(const Tensor &Lt, const T &rc);
 
   //----------------------------------
@@ -3273,7 +3295,7 @@ namespace cytnx {
    * @see linalg::Div(const T &lc, const Tensor &Rt)
    * @pre The divisor cannot be zero.
    */
-  template <class T>
+  template <cytnx_scalar_like T>
   Tensor operator/(const T &lc, const Tensor &Rt);
 
   /**
@@ -3286,7 +3308,7 @@ namespace cytnx {
    * @see linalg::Div(const Tensor &Lt, const T &rc)
    * @pre The divisor cannot be zero.
    */
-  template <class T>
+  template <cytnx_scalar_like T>
   Tensor operator/(const Tensor &Lt, const T &rc);
 
   //----------------------------------
@@ -3311,7 +3333,7 @@ namespace cytnx {
    * @return [Tensor] the result of mode.
    * @see linalg::Mod(const T &lc, const Tensor &Rt)
    */
-  template <class T>
+  template <cytnx_scalar_value T>
   Tensor operator%(const T &lc, const Tensor &Rt);
 
   /**
@@ -3323,7 +3345,7 @@ namespace cytnx {
    * @return [Tensor] the result of mode.
    * @see linalg::Mod(const Tensor &Lt, const T &rc)
    */
-  template <class T>
+  template <cytnx_scalar_value T>
   Tensor operator%(const Tensor &Lt, const T &rc);
 
   //----------------------------------
@@ -3347,7 +3369,7 @@ namespace cytnx {
    * @return [Tensor] the result of comparison.
    * @see linalg::Cpr(const T &lc, const Tensor &Rt)
    */
-  template <class T>
+  template <cytnx_scalar_value T>
   Tensor operator==(const T &lc, const Tensor &Rt);
 
   /**
@@ -3359,11 +3381,9 @@ namespace cytnx {
    * @return [Tensor] the result of comparison.
    * @see linalg::Cpr(const Tensor &Lt, const T &rc)
    */
-  template <class T>
+  template <cytnx_scalar_value T>
   Tensor operator==(const Tensor &Lt, const T &rc);
 
 }  // namespace cytnx
-
-#endif  // BACKEND_TORCH
 
 #endif  // CYTNX_LINALG_H_

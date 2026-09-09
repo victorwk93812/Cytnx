@@ -1,11 +1,11 @@
-if(BACKEND_TORCH)
-else()
-
 add_executable(
   benchmarks_main
   benchmarks_main.cpp
   Tensor_bm.cpp
   UniTensor_bm.cpp
+  cublas_handle_bm.cpp
+  cutensor_handle_bm.cpp
+  search_tree_bm.cpp
   algo/Vsplit_bm.cpp
   algo/Vstack_bm.cpp
   algo/Hsplit_bm.cpp
@@ -15,6 +15,8 @@ add_executable(
   linalg/Directsum_bm.cpp
   linalg/Svd_bm.cpp
   linalg/Svd_truncate_bm.cpp
+  linalg/Trace_bm.cpp
+  linalg/Mul_noncontig_bm.cpp
   linalg/Vectordot_bm.cpp
   linalg/Lanczos_bm.cpp
   linalg/linalg_basic_bm.cpp
@@ -27,5 +29,3 @@ endif()
 
 target_link_libraries(benchmarks_main cytnx)
 target_link_libraries(benchmarks_main benchmark::benchmark)
-
-endif()

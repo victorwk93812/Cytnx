@@ -69,7 +69,6 @@ namespace cytnx {
     // type_mapper[Type.ComplexFloat] = CUDA_C_32F;
     // type_mapper[Type.Double] = CUDA_R_64F;
     // type_mapper[Type.Float] = CUDA_R_32F;
-    // std::cout<<"hdiewhdoiwehdiwehdiuwehdiweu"<<std::endl;
     // extentsIn = std::vector<int64_t *>();
     // stridesIn = std::vector<int64_t *>();
     // tns = std::vector<UniTensor>();
@@ -92,7 +91,6 @@ namespace cytnx {
   //   // type_mapper[Type.ComplexFloat] = CUDA_C_32F;
   //   // type_mapper[Type.Double] = CUDA_R_64F;
   //   // type_mapper[Type.Float] = CUDA_R_32F;
-  //   // std::cout<<"hdiewhdoiwehdiwehdiuwehdiweu"<<std::endl;
   //   extentsIn.clear();
   //   stridesIn.clear();
   //   rawDataIn_d.clear();
@@ -101,7 +99,7 @@ namespace cytnx {
   //   modesR.clear();
   //   tns.clear();
   //   modesIn.clear();
-  //   // // for (size_t i = 0; i < tmp_modes.size(); i++) {
+  //   // // for (std::size_t i = 0; i < tmp_modes.size(); i++) {
   //   //   tmp_modes[i].clear();
   //   //   tmp_extents[i].clear();
   //   // }
@@ -126,16 +124,16 @@ namespace cytnx {
     modesR = std::vector<int32_t>(labels.size());
     rawDataIn_d = std::vector<void *>(labels.size());
 
-    for (size_t i = 0; i < labels.size(); i++) {
+    for (std::size_t i = 0; i < labels.size(); i++) {
       tmp_modes[i] = std::vector<int32_t>(labels[i].size());
       tmp_extents[i] = std::vector<int64_t>(labels[i].size());
-      for (size_t j = 0; j < labels[i].size(); j++) {
+      for (std::size_t j = 0; j < labels[i].size(); j++) {
         tmp_modes[i][j] = (labels[i][labels[i].size() - 1 - j]);
       }
       modesIn[i] = tmp_modes[i].data();
       numModesIn[i] = labels[i].size();
     }
-    for (size_t i = 0; i < res_label.size(); i++) {
+    for (std::size_t i = 0; i < res_label.size(); i++) {
       modesR[i] = res_label[res_label.size() - 1 - i];
     }
     numInputs = labels.size();
@@ -145,7 +143,8 @@ namespace cytnx {
   void cutensornet::set_output_extents(std::vector<cytnx_uint64> &outshape) {
     extentR = std::vector<int64_t>(outshape.size());
     // reversed tranversal the labels and extents because cuTensor is column-major by default
-    for (size_t i = 0; i < outshape.size(); i++) extentR[i] = outshape[outshape.size() - 1 - i];
+    for (std::size_t i = 0; i < outshape.size(); i++)
+      extentR[i] = outshape[outshape.size() - 1 - i];
   }
 
   void cutensornet::setOutputMem(UniTensor &res) {
@@ -172,12 +171,12 @@ namespace cytnx {
 
   void cutensornet::set_extents(std::vector<UniTensor> &uts) {
     // reversed tranversal the labels and extents because cuTensor is column-major by default
-    for (size_t idx = 0; idx < numInputs; idx++) {
-      for (size_t j = 0; j < numModesIn[idx]; j++) {
+    for (std::size_t idx = 0; idx < numInputs; idx++) {
+      for (std::size_t j = 0; j < numModesIn[idx]; j++) {
         tmp_extents[idx][j] = uts[idx].shape()[numModesIn[idx] - 1 - j];
       }
       extentsIn[idx] = tmp_extents[idx].data();
-      stridesIn[idx] = NULL;
+      stridesIn[idx] = nullptr;
     }
   }
 
@@ -204,11 +203,9 @@ namespace cytnx {
 
     std::vector<std::pair<int64_t, int64_t>> einsum_path;
 
-    // std::cout << "Number of contractions : " << path.numContractions << std::endl;
     for (int i = 0; i < path.numContractions; i++) {
       einsum_path.push_back(
         std::pair<int64_t, int64_t>((int64_t)path.data[i].first, (int64_t)path.data[i].second));
-      // std::cout << path.data[i].first << ", " << path.data[i].second << std::endl;
     }
     HANDLE_ERROR(cutensornetContractionOptimizerInfoGetAttribute(
       handle, optimizerInfo, CUTENSORNET_CONTRACTION_OPTIMIZER_INFO_NUM_SLICES, &numSlices,
@@ -232,8 +229,10 @@ namespace cytnx {
       std::cout << "Cutensornet set device id =  " << deviceId << std::endl;
       printf("===== Cutensornet device info ======\n");
       printf("GPU-name:%s\n", prop.name);
+    #if (CUDART_VERSION < 13000)
       printf("GPU-clock:%d\n", prop.clockRate);
       printf("GPU-memoryClock:%d\n", prop.memoryClockRate);
+    #endif
       printf("GPU-nSM:%d\n", prop.multiProcessorCount);
       printf("GPU-major:%d\n", prop.major);
       printf("GPU-minor:%d\n", prop.minor);
@@ -283,8 +282,8 @@ namespace cytnx {
     HANDLE_ERROR(cutensornetCreateNetworkDescriptor(
       (const cutensornetHandle_t)handle, numInputs, (const int32_t *)numModesIn.data(),
       (const int64_t **)extentsIn.data(), (const int64_t **)stridesIn.data(),
-      (const int32_t **)modesIn.data(), NULL, nmodeR, (const int64_t *)extentR.data(),
-      /*stridesOut = */ NULL, (const int32_t *)modesR.data(), typeData, typeCompute, &descNet));
+      (const int32_t **)modesIn.data(), nullptr, nmodeR, (const int64_t *)extentR.data(),
+      /*stridesOut = */ nullptr, (const int32_t *)modesR.data(), typeData, typeCompute, &descNet));
     if (verbose)
       printf("Initialized the cuTensorNet library and created a tensor network descriptor\n");
     return descNet;
@@ -390,7 +389,7 @@ namespace cytnx {
     // HANDLE_CUDA_ERROR(cudaStreamSynchronize(stream));
     HANDLE_ERROR(cutensornetContractSlices(
       handle, plan, rawDataIn_d.data(), R_d, accumulateOutput, workDesc,
-      sliceGroup,  // alternatively, NULL can also be used to contract over all
+      sliceGroup,  // alternatively, nullptr can also be used to contract over all
                    // slices instead of specifying a sliceGroup object
       stream));
     HANDLE_CUDA_ERROR(cudaStreamSynchronize(stream));

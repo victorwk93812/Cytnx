@@ -81,7 +81,7 @@ namespace cytnx {
                                  boost::intrusive_ptr<Storage_base> &D,
                                  boost::intrusive_ptr<Storage_base> &tau, const cytnx_int64 &M,
                                  const cytnx_int64 &N, const bool &is_d) {
-      // const size_t cuTensornetVersion = cutensornetGetVersion();
+      // const std::size_t cuTensornetVersion = cutensornetGetVersion();
       // printf("cuTensorNet-vers:%ld\n", cuTensornetVersion);
 
       /**********************************************
@@ -127,7 +127,7 @@ namespace cytnx {
       cutensornetTensorDescriptor_t descTensorQ;
       cutensornetTensorDescriptor_t descTensorR;
 
-      const int64_t *strides = NULL;  // assuming fortran layout for all tensors
+      const int64_t *strides = nullptr;  // assuming fortran layout for all tensors
 
       HANDLE_ERROR(cutensornetCreateTensorDescriptor(handle, numModesIn, extentT.data(), strides,
                                                      modesT.data(), typeData, &descTensorIn));
@@ -219,7 +219,7 @@ namespace cytnx {
                                  boost::intrusive_ptr<Storage_base> &D,
                                  boost::intrusive_ptr<Storage_base> &tau, const cytnx_int64 &M,
                                  const cytnx_int64 &N, const bool &is_d) {
-      // const size_t cuTensornetVersion = cutensornetGetVersion();
+      // const std::size_t cuTensornetVersion = cutensornetGetVersion();
       // printf("cuTensorNet-vers:%ld\n", cuTensornetVersion);
 
       /**********************************************
@@ -265,7 +265,7 @@ namespace cytnx {
       cutensornetTensorDescriptor_t descTensorQ;
       cutensornetTensorDescriptor_t descTensorR;
 
-      const int64_t *strides = NULL;  // assuming fortran layout for all tensors
+      const int64_t *strides = nullptr;  // assuming fortran layout for all tensors
 
       HANDLE_ERROR(cutensornetCreateTensorDescriptor(handle, numModesIn, extentT.data(), strides,
                                                      modesT.data(), typeData, &descTensorIn));
@@ -356,7 +356,7 @@ namespace cytnx {
                                 boost::intrusive_ptr<Storage_base> &D,
                                 boost::intrusive_ptr<Storage_base> &tau, const cytnx_int64 &M,
                                 const cytnx_int64 &N, const bool &is_d) {
-      // const size_t cuTensornetVersion = cutensornetGetVersion();
+      // const std::size_t cuTensornetVersion = cutensornetGetVersion();
       // printf("cuTensorNet-vers:%ld\n", cuTensornetVersion);
 
       /**********************************************
@@ -402,7 +402,7 @@ namespace cytnx {
       cutensornetTensorDescriptor_t descTensorQ;
       cutensornetTensorDescriptor_t descTensorR;
 
-      const int64_t *strides = NULL;  // assuming fortran layout for all tensors
+      const int64_t *strides = nullptr;  // assuming fortran layout for all tensors
 
       HANDLE_ERROR(cutensornetCreateTensorDescriptor(handle, numModesIn, extentT.data(), strides,
                                                      modesT.data(), typeData, &descTensorIn));
@@ -493,7 +493,7 @@ namespace cytnx {
                                 boost::intrusive_ptr<Storage_base> &D,
                                 boost::intrusive_ptr<Storage_base> &tau, const cytnx_int64 &M,
                                 const cytnx_int64 &N, const bool &is_d) {
-      // const size_t cuTensornetVersion = cutensornetGetVersion();
+      // const std::size_t cuTensornetVersion = cutensornetGetVersion();
       // printf("cuTensorNet-vers:%ld\n", cuTensornetVersion);
 
       /**********************************************
@@ -539,7 +539,7 @@ namespace cytnx {
       cutensornetTensorDescriptor_t descTensorQ;
       cutensornetTensorDescriptor_t descTensorR;
 
-      const int64_t *strides = NULL;  // assuming fortran layout for all tensors
+      const int64_t *strides = nullptr;  // assuming fortran layout for all tensors
 
       HANDLE_ERROR(cutensornetCreateTensorDescriptor(handle, numModesIn, extentT.data(), strides,
                                                      modesT.data(), typeData, &descTensorIn));

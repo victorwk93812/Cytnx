@@ -22,14 +22,14 @@ Cytnx is a tensor network library designed for quantum physics simulations using
  **See also**
 [Release Note](misc_doc/version.log).
 
-## API Documentation:
-
-[https://kaihsinwu.gitlab.io/cytnx_api/](https://kaihsinwu.gitlab.io/cytnx_api/)
 
 ## User Guide [under construction]:
 
-[Cytnx User Guide](https://kaihsinwu.gitlab.io/Cytnx_doc/)
+[Cytnx User Guide](https://cytnx-dev.github.io/Cytnx/)
 
+## API Documentation:
+
+[API Documentation](https://cytnx-dev.github.io/Cytnx/dev/api/)
 
 
 ## Objects:
@@ -124,10 +124,10 @@ Tensor B = A.astype(Type.Uint64); // cast double to uint64_t
 ```c++
 Tensor A({3,4,5,2},Type.Double);
 A.permute_(0,3,1,2); // this will not change the memory, only the shape info is changed.
-cout << A.is_contiguous() << endl; // false
+std::cout << A.is_contiguous() << std::endl; // false
 
 A.contiguous_(); // call Contiguous() to actually move the memory.
-cout << A.is_contiguous() << endl; // true
+std::cout << A.is_contiguous() << std::endl; // true
 ```
 
 * Access a single element using `.at`
@@ -153,8 +153,8 @@ Tensor A({3,4,5},Type.Double);
 UniTensor tA = UniTensor(A); // convert directly.
 UniTensor tB = UniTensor({Bond(3),Bond(4),Bond(5)},{}); // init from scratch.
 // Relabel the tensor and then contract.
-tA.relabels_({"common_1", "common_2", "out_a"});
-tB.relabels_({"common_1", "common_2", "out_b"});
+tA.relabel_({"common_1", "common_2", "out_a"});
+tB.relabel_({"common_1", "common_2", "out_b"});
 UniTensor out = cytnx::Contract(tA,tB);
 tA.print_diagram();
 tB.print_diagram();
@@ -204,7 +204,7 @@ on device   : cytnx device: CPU
 
 ```
 
-* `UniTensor` supports `Block` form, which is useful if the physical system has a symmetry. See [user guide](https://kaihsinwu.gitlab.io/Cytnx_doc/) for more details.
+* `UniTensor` supports `Block` form, which is useful if the physical system has a symmetry. See [user guide](https://cytnx-dev.github.io/Cytnx/) for more details.
 
 ## Linear Algebra
 Cytnx provides a set of linear algebra functions.
@@ -231,7 +231,11 @@ See the examples in the folder `example`
 
 ## How to contribute & get in contact
 If you want to contribute to the development of the library, you are more than welocome. No matter if you want to dig deep into the technical details of the library, help improving the documentation and make the library more accessible to new users, or if you want to contribute to the project with high level algorithms - we are happy to keep improving Cytnx together.
+
+[CONTRIBUTING.md](CONTRIBUTING.md) sets up a Pixi development environment on Linux, macOS, and Windows.
 Also, if you have any questions or suggestions, feel free to reach out to us.
+
+Maintainers cutting a tagged release should follow [RELEASING.md](RELEASING.md).
 
 You can contact us by:
 * Discord:
@@ -243,25 +247,25 @@ You can contact us by:
 * Email, see below
 
 ## Developers & Maintainers
-Creator and Project manager | Affiliation     | Email
-----------------------------|-----------------|---------
-Kai-Hsin Wu                 |Boston Univ., USA|kaihsinwu@gmail.com
+Creator     | Affiliation        | Email
+------------|--------------------|--------------------
+Kai-Hsin Wu | QuEra, Boston, USA | kaihsinwu@gmail.com
 
-Developers      | Affiliation     | Roles
-----------------|-----------------|---------
-Chang-Teng Lin  |NTU, Taiwan      |major maintainer and developer
-Ke Hsu          |NTU, Taiwan      |major maintainer and developer
-Ivana Gyro      |NTU, Taiwan      |major maintainer and developer
-Hao-Ti Hung     |NTU, Taiwan      |documentation and linalg
-Ying-Jer Kao    |NTU, Taiwan      |setuptool, cmake
+Developers       | Affiliation | Roles
+-----------------|-------------|---------
+Chang-Teng Lin   |NTU, Taiwan  |major maintainer and developer
+Ke Hsu           |NTU, Taiwan  |major maintainer and developer
+Ivana Gyro       |NTU, Taiwan  |major maintainer and developer
+Hao-Ti Hung     |NTU, Taiwan  |documentation and linalg
+Ying-Jer Kao    |NTU, Taiwan  |setuptool, cmake
+Manuel Schneider |NYCU, Taiwan |developer
 
 ## Contributors
 Contributors    | Affiliation
 ----------------|-----------------
 PoChung Chen    | NTHU, Taiwan
-Chia-Min Chung  | NSYSU, Taiwan
+Chia-Min Chung  | NYCU, Taiwan
 Ian McCulloch   | NTHU, Taiwan
-Manuel Schneider| NYCU, Taiwan
 Yen-Hsin Wu     | NTU, Taiwan
 Po-Kwan Wu      | OSU, USA
 Wen-Han Kao     | UMN, USA
@@ -271,10 +275,10 @@ Yu-Cheng Lin    | NTU, Taiwan
 
 ## References
 * Paper:
-[https://arxiv.org/abs/2401.01921](https://arxiv.org/abs/2401.01921)
+https://scipost.org/10.21468/SciPostPhysCodeb.53
 
 * Example/DMRG:
-[https://www.tensors.net/dmrg](https://www.tensors.net/dmrg)
+https://www.tensors.net/dmrg
 
 * hptt library:
-[https://github.com/springer13/hptt](https://github.com/springer13/hptt)
+https://github.com/springer13/hptt

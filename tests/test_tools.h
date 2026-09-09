@@ -1,5 +1,5 @@
-#ifndef TEST_TOOLS_H_
-#define TEST_TOOLS_H_
+#ifndef CYTNX_TESTS_TEST_TOOLS_H_
+#define CYTNX_TESTS_TEST_TOOLS_H_
 
 #include <complex>
 #include <string>
@@ -12,11 +12,10 @@
 #include "Tensor.hpp"
 #include "Type.hpp"
 #include "UniTensor.hpp"
-
-// This file contains some function we may usually use in the unit test
-// such as the data initialization and comparison.
+// This file contains some functions that we usually use in unit tests, such as data initialization
+// and comparison.
 namespace cytnx {
-  namespace TestTools {
+  namespace test {
 
     // test error message trace
     class TestFailMsg {
@@ -53,6 +52,7 @@ namespace cytnx {
     bool AreNearlyEqUniTensor(const UniTensor& Ut1, const UniTensor& Ut2,
                               const cytnx_double tol = 0);
     bool AreEqUniTensor(const UniTensor& Ut1, const UniTensor& Ut2);
+    bool AreEqUniTensorMeta(const UniTensor& Ut1, const UniTensor& Ut2);
 
     bool AreElemSame(const Tensor& T1, const std::vector<cytnx_uint64>& idices1, const Tensor& T2,
                      const std::vector<cytnx_uint64>& idices2);
@@ -150,7 +150,7 @@ namespace cytnx {
 
     template <typename... TypesInTuple>
     constexpr auto TupleToTestTypesHelper(std::tuple<TypesInTuple...>)
-      -> testing::Types<TypesInTuple...>;
+      -> ::testing::Types<TypesInTuple...>;
 
     /**
      * @brief Generate pairs of all combinations of the types in the given tuples.
@@ -166,7 +166,7 @@ namespace cytnx {
      *     std::is_same_v<
      *         TypeCombinations<std::tuple<int, std::string>,
      *                          std::tuple<int, double, std::string>>,
-     *         testing::Types<std::pair<int, int>,
+     *         ::testing::Types<std::pair<int, int>,
      *                        std::pair<int, double>,
      *                        std::p<air<int, std::string>,
      *                        std::pair<std::string, int>,
@@ -182,7 +182,50 @@ namespace cytnx {
 
     // Tensor tools
 
-  }  // namespace TestTools
+    /**
+     * @brief Validate the packed output of a truncated SVD against a full-SVD reference.
+     *
+     * @details Checks the packed `[S, U?, vT?, terr?]` vector produced by Svd_truncate /
+     * Gesvd_truncate / Rsvd:
+     *   - the packed length equals `1 + is_U + is_vT + (return_err ? 1 : 0)`,
+     *   - `out[0]` holds the top-`keep` entries of `full_sv` (within `rtol*(1+|exp|)`),
+     *   - the trailing terr (if `return_err != 0`) holds the discarded singular values:
+     *       * `return_err == 1` &rarr; a single element equal to `full_sv[keep]`,
+     *       * `return_err >= 2` &rarr; `full_sv[keep .. full_size]`,
+     *       * if nothing was truncated, `return_err == 1` is a scalar zero and
+     *         `return_err >= 2` is an empty rank-1 vector.
+     *
+     * `U` and `vT` are not validated (they depend on the basis chosen by the SVD backend,
+     * especially in the presence of degenerate singular values).
+     *
+     * @param out         packed output `[S, U?, vT?, terr?]` from the truncated SVD.
+     * @param full_sv     singular values from an untruncated reference SVD of the same input.
+     * @param keep        the `keepdim` argument that was passed to the truncated SVD.
+     * @param is_U        whether `out` includes `U`.
+     * @param is_vT       whether `out` includes `vT`.
+     * @param return_err  `return_err` flag that was passed to the truncated SVD.
+     * @param rtol        relative tolerance for the singular-value comparisons.
+     * @param label       optional prefix added to assertion failure messages.
+     */
+    void CheckTruncatedSvdResult(const std::vector<Tensor>& out, const Tensor& full_sv,
+                                 cytnx_uint64 keep, bool is_U, bool is_vT, int return_err,
+                                 double rtol = 1e-12, const std::string& label = "");
+
+  }  // namespace test
+
+  using test::AreElemSame;
+  using test::AreEqTensor;
+  using test::AreEqUniTensor;
+  using test::AreEqUniTensorMeta;
+  using test::AreNearlyEqTensor;
+  using test::AreNearlyEqUniTensor;
+  using test::CheckTruncatedSvdResult;
+  using test::dtype_list;
+  using test::InitTensorUniform;
+  using test::InitUniTensorUniform;
+  using test::TestFailMsg;
+  using test::TestTypeCombinations;
+  using test::TypeCombinations;
 }  // namespace cytnx
 
 /**
@@ -191,6 +234,6 @@ namespace cytnx {
  * compares floating-point numbers based on their ULP (Units in Last Place) distance.
  */
 #define EXPECT_NUMBER_EQ(value1, value2) \
-  EXPECT_PRED_FORMAT2(cytnx::TestTools::AreEqNumber, value1, value2)
+  EXPECT_PRED_FORMAT2(cytnx::test::AreEqNumber, value1, value2)
 
-#endif  // TEST_TOOLS_H_
+#endif  // CYTNX_TESTS_TEST_TOOLS_H_

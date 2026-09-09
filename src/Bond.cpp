@@ -1,13 +1,13 @@
 
 #include "Bond.hpp"
+
 #include <algorithm>
+#include <filesystem>
+
 #include "utils/utils.hpp"
-using namespace std;
 
 namespace cytnx {
   void Bond_impl::Init(const cytnx_uint64 &dim, const bondType &bd_type) {
-    cytnx_error_msg(dim == 0, "%s", "[ERROR] Bond_impl cannot have 0 or negative dimension.");
-
     this->_type = bd_type;
     this->_dim = dim;
   }
@@ -23,7 +23,6 @@ namespace cytnx {
     /// calc total dim:
     this->_dim = 0;
     for (auto i : degs) {
-      cytnx_error_msg(i == 0, "[ERROR] [degs] degs of Bond cannot contain zero%s", "\n");
       this->_dim += i;
     }
 
@@ -73,17 +72,17 @@ namespace cytnx {
                                      const bool &is_grp) {
     // check:
     cytnx_error_msg(this->Nsym() != bd_in->Nsym(), "%s\n",
-                    "[ERROR] cannot combine two Bonds with different symmetry.");
+                    "[ERROR] Cannot combine two Bonds with different symmetry.");
 
     this->_dim *= bd_in->dim();  // update to new total dimension
 
     if (this->Nsym() != 0) {
       cytnx_error_msg(this->syms() != bd_in->syms(), "%s\n",
-                      "[ERROR] cannot combine two Bonds with different symmetry.");
+                      "[ERROR] Cannot combine two Bonds with different symmetry.");
 
       // checking the qnum format:
       cytnx_error_msg((this->_degs.size() != 0) ^ (bd_in->_degs.size() != 0), "%s\n",
-                      "[ERROR] cannot combine two symmetry bond with different format!");
+                      "[ERROR] Cannot combine two symmetry bond with different format!");
 
       std::vector<std::vector<cytnx_int64>> new_qnums;
       if (this->_degs.size()) {
@@ -108,7 +107,8 @@ namespace cytnx {
               }
             }
             if (QNpool.find(tmpqnum) == QNpool.end()) {
-              QNpool.insert(make_pair(tmpqnum, std::vector<cytnx_int32>({static_cast<int>(d)})));
+              QNpool.insert(
+                std::make_pair(tmpqnum, std::vector<cytnx_int32>({static_cast<int>(d)})));
             } else {
               QNpool[tmpqnum].push_back(d);
             }
@@ -184,19 +184,19 @@ namespace cytnx {
   void Bond_impl::combineBond_(const boost::intrusive_ptr<Bond_impl> &bd_in, const bool &is_grp) {
     // check:
     cytnx_error_msg(this->type() != bd_in->type(), "%s\n",
-                    "[ERROR] cannot combine two Bonds with different types.");
+                    "[ERROR] Cannot combine two Bonds with different types.");
     cytnx_error_msg(this->Nsym() != bd_in->Nsym(), "%s\n",
-                    "[ERROR] cannot combine two Bonds with different symmetry.");
+                    "[ERROR] Cannot combine two Bonds with different symmetry.");
 
     this->_dim *= bd_in->dim();  // update to new total dimension
 
     if (this->Nsym() != 0) {
       cytnx_error_msg(this->syms() != bd_in->syms(), "%s\n",
-                      "[ERROR] cannot combine two Bonds with different symmetry.");
+                      "[ERROR] Cannot combine two Bonds with different symmetry.");
 
       // checking the qnum format:
       cytnx_error_msg((this->_degs.size() != 0) ^ (bd_in->_degs.size() != 0), "%s\n",
-                      "[ERROR] cannot combine two symmetry bond with different format!");
+                      "[ERROR] Cannot combine two symmetry bond with different format!");
 
       std::vector<std::vector<cytnx_int64>> new_qnums;
       if (this->_degs.size()) {
@@ -215,7 +215,8 @@ namespace cytnx {
                                            bd_in->_qnums[d % bd_in->_qnums.size()][i]);
             }
             if (QNpool.find(tmpqnum) == QNpool.end()) {
-              QNpool.insert(make_pair(tmpqnum, std::vector<cytnx_int32>({static_cast<int>(d)})));
+              QNpool.insert(
+                std::make_pair(tmpqnum, std::vector<cytnx_int32>({static_cast<int>(d)})));
             } else {
               QNpool[tmpqnum].push_back(d);
             }
@@ -280,9 +281,9 @@ namespace cytnx {
   std::vector<std::vector<cytnx_int64>> Bond_impl::getUniqueQnums(std::vector<cytnx_uint64> &counts,
                                                                   const bool &return_counts) {
     cytnx_error_msg(this->_qnums.size() == 0,
-                    "[ERROR][getUniqueQnums] cannot call this on a non-symmetry bond!%s", "\n");
+                    "[ERROR][getUniqueQnums] Cannot call this on a non-symmetry bond!%s", "\n");
 
-    vector<vector<cytnx_int64>> tmp_qnums = this->_qnums;
+    std::vector<std::vector<cytnx_int64>> tmp_qnums = this->_qnums;
     if (this->_degs.size()) {
       // new format
       counts = this->_degs;
@@ -325,7 +326,6 @@ namespace cytnx {
         } else {
           idx_erase.push_back(q);
           tmp_degs[loc] += tmp_degs[q];
-          // std::cout << "add from loc" << q << " to " << cnt << std::endl;
         }
         return_order[mapper[q]] = cnt;
       }
@@ -468,50 +468,36 @@ namespace cytnx {
   bool Bond::operator!=(const Bond &rhs) const { return !(*this == rhs); }
 
   void Bond::Save(const std::string &fname) const {
-    fstream f;
-    f.open((fname + ".cybd"), ios::out | ios::trunc | ios::binary);
+    std::fstream f;
+    if (std::filesystem::path(fname).has_extension()) {
+      // filename extension is given
+      f.open(fname, std::ios::out | std::ios::trunc | std::ios::binary);
+    } else {
+      // add filename extension
+      f.open((fname + ".cybd"), std::ios::out | std::ios::trunc | std::ios::binary);
+    }
     if (!f.is_open()) {
       cytnx_error_msg(true, "[ERROR] invalid file path for save.%s", "\n");
     }
     this->_Save(f);
     f.close();
   }
-  void Bond::Save(const char *fname) const {
-    fstream f;
-    string ffname = string(fname) + ".cybd";
-    f.open((ffname), ios::out | ios::trunc | ios::binary);
-    if (!f.is_open()) {
-      cytnx_error_msg(true, "[ERROR] invalid file path for save.%s", "\n");
-    }
-    this->_Save(f);
-    f.close();
-  }
+  void Bond::Save(const char *fname) const { this->Save(std::string(fname)); }
 
   Bond Bond::Load(const std::string &fname) {
     Bond out;
-    fstream f;
-    f.open(fname, ios::in | ios::binary);
+    std::fstream f;
+    f.open(fname, std::ios::in | std::ios::binary);
     if (!f.is_open()) {
-      cytnx_error_msg(true, "[ERROR] invalid file path for load.%s", "\n");
+      cytnx_error_msg(true, "[ERROR] Cannot open file '%s'.\n", fname.c_str());
     }
     out._Load(f);
     f.close();
     return out;
   }
+  Bond Bond::Load(const char *fname) { return Bond::Load(std::string(fname)); }
 
-  Bond Bond::Load(const char *fname) {
-    Bond out;
-    fstream f;
-    f.open(fname, ios::in | ios::binary);
-    if (!f.is_open()) {
-      cytnx_error_msg(true, "[ERROR] invalid file path for load.%s", "\n");
-    }
-    out._Load(f);
-    f.close();
-    return out;
-  }
-
-  void Bond::_Save(fstream &f) const {
+  void Bond::_Save(std::fstream &f) const {
     cytnx_error_msg(!f.is_open(), "[ERROR][Bond] invalid fstream%s", "\n");
     unsigned int IDDs = 666;
     f.write((char *)&IDDs, sizeof(unsigned int));
@@ -561,7 +547,7 @@ namespace cytnx {
     }
   }
 
-  void Bond::_Load(fstream &f) {
+  void Bond::_Load(std::fstream &f) {
     cytnx_error_msg(!f.is_open(), "[ERROR][Bond] invalid fstream%s", "\n");
     unsigned int tmpIDDs;
     f.read((char *)&tmpIDDs, sizeof(unsigned int));
@@ -630,15 +616,14 @@ namespace cytnx {
     } else if (bin.type() == bondType::BD_KET) {
       os << "type: | IN (KET)> " << std::endl;
     } else {
-      cytnx_error_msg(1, "%s", "[ERROR] internal error.");
+      cytnx_error_msg(true, "%s", "[ERROR] internal error.");
     }
-    // os << bin.get_syms().size() << endl;
 
     for (cytnx_int32 i = 0; i < bin.Nsym(); i++) {
       os << " " << bin.syms()[i].stype_str() << ":: ";
       for (cytnx_int32 j = 0; j < bin.qnums().size(); j++) {
         sprintf(buffer, " %+3d", bin.qnums()[j][i]);
-        os << string(buffer);
+        os << std::string(buffer);
       }
       os << std::endl;
     }
@@ -646,7 +631,7 @@ namespace cytnx {
       os << "Deg>> ";
       for (cytnx_int32 i = 0; i < bin.qnums().size(); i++) {
         sprintf(buffer, " %3d", bin._impl->_degs[i]);
-        os << string(buffer);
+        os << std::string(buffer);
       }
       os << std::endl;
     }

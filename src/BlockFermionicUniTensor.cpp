@@ -1,29 +1,105 @@
 #include "UniTensor.hpp"
-#include "Accessor.hpp"
-#include "utils/utils.hpp"
-#include "linalg.hpp"
-#include "Generator.hpp"
-#include <vector>
-#include "utils/vec_clone.hpp"
-#include "utils/vec_print.hpp"
-#include "utils/vec_concatenate.hpp"
-#include <map>
-#include <boost/unordered_map.hpp>
-#include <stack>
-using namespace std;
 
-#ifdef BACKEND_TORCH
-#else
+#include <algorithm>
+#include <map>
+#include <numeric>
+#include <ranges>
+#include <stack>
+#include <vector>
+
+#include <boost/unordered_map.hpp>
+
+#include "Accessor.hpp"
+#include "Generator.hpp"
+#include "linalg.hpp"
+#include "utils/utils.hpp"
+#include "utils/vec_clone.hpp"
+#include "utils/vec_concatenate.hpp"
+#include "utils/vec_print.hpp"
 
 namespace cytnx {
+  namespace {
+    void save_symmetry_cache(std::fstream &f, const std::vector<Symmetry> &syms) {
+      cytnx_uint64 nsyms = syms.size();
+      f.write(reinterpret_cast<const char *>(&nsyms), sizeof(cytnx_uint64));
+      for (const auto &sym : syms) sym._Save(f);
+    }
+
+    std::vector<Symmetry> load_symmetry_cache(std::fstream &f) {
+      cytnx_uint64 nsyms;
+      f.read(reinterpret_cast<char *>(&nsyms), sizeof(cytnx_uint64));
+      std::vector<Symmetry> syms(nsyms);
+      for (auto &sym : syms) sym._Load(f);
+      return syms;
+    }
+
+    void check_arithmetic_syms(const BlockFermionicUniTensor &lhs,
+                               const BlockFermionicUniTensor &rhs, const char *op_name) {
+      cytnx_error_msg(lhs.syms() != rhs.syms(),
+                      "[ERROR] Cannot %s two BlockFermionicUniTensor with different symmetries.%s",
+                      op_name, "\n");
+    }
+
+    boost::intrusive_ptr<BlockFermionicUniTensor> checked_block_fermionic_rhs(
+      const boost::intrusive_ptr<UniTensor_base> &rhs, const char *op_name) {
+      auto rtn = boost::dynamic_pointer_cast<BlockFermionicUniTensor>(rhs);
+      cytnx_error_msg(rtn == nullptr,
+                      "[ERROR] Cannot %s two UniTensor with different type/format.%s", op_name,
+                      "\n");
+      return rtn;
+    }
+
+    // TODO: Factor BlockFermionicUniTensor Add_/Sub_/Mul_/Div_ through one checked block lookup
+    // helper. The repeated loops below rotate through rhs blocks with modulo arithmetic and
+    // silently skip a lhs block if no matching _inner_to_outer_idx is found. Build a map from
+    // _inner_to_outer_idx to rhs block index instead, throw on missing matches, then apply the
+    // requested operation with the Fermionic sign-flip rule made explicit at the call site.
+  }  // namespace
+
   typedef Accessor ac;
+
+  void BlockFermionicUniTensor::erase_signflip_(const std::vector<cytnx_uint64> &positions) {
+    vec_erase_(this->_signflip, positions);
+    cytnx_error_msg(this->_signflip.size() != this->_blocks.size(),
+                    "[ERROR][BlockFermionicUniTensor][erase_signflip_] after erasing, _signflip "
+                    "(len %d) is out of lockstep with _blocks (len %d); erase the blocks with the "
+                    "same index list before erasing the signflips.%s",
+                    (int)this->_signflip.size(), (int)this->_blocks.size(), "\n");
+  }
+
   void BlockFermionicUniTensor::Init(const std::vector<Bond> &bonds,
-                                     const std::vector<string> &in_labels,
+                                     const std::vector<std::string> &in_labels,
                                      const cytnx_int64 &rowrank, const unsigned int &dtype,
                                      const int &device, const bool &is_diag, const bool &no_alloc,
                                      const std::string &name) {
     //[21 Aug 2024] This is a copy from BlockUniTensor
     this->_name = name;
+    if (bonds.empty()) {
+      cytnx_error_msg(!in_labels.empty(),
+                      "[ERROR][BlockFermionicUniTensor] rank-0 tensor cannot have labels.%s", "\n");
+      cytnx_error_msg((rowrank != 0) && (rowrank != -1),
+                      "[ERROR][BlockFermionicUniTensor] rank-0 tensor must have rowrank 0.%s",
+                      "\n");
+      cytnx_error_msg(is_diag,
+                      "[ERROR][BlockFermionicUniTensor] rank-0 tensor cannot be diagonal.%s", "\n");
+      cytnx_error_msg(this->syms_cache.empty(),
+                      "[ERROR][BlockFermionicUniTensor] rank-0 tensor needs symmetry metadata.%s",
+                      "\n");
+      this->_rowrank = 0;
+      this->_labels.clear();
+      this->_bonds.clear();
+      this->_blocks.clear();
+      this->_inner_to_outer_idx = {{}};
+      this->_signflip = {false};
+      this->_is_braket_form = false;
+      this->_is_diag = false;
+      if (!no_alloc) {
+        this->_blocks.push_back(zeros({}, dtype, device));
+      } else {
+        this->_blocks.push_back(Tensor({}, dtype, device, false));
+      }
+      return;
+    }
     // the entering is already check all the bonds have symmetry.
     //  need to check:
     //  1. the # of symmetry and their type across all bonds
@@ -31,7 +107,8 @@ namespace cytnx {
 
     // check Symmetry for all bonds
     cytnx_uint32 N_symmetry = bonds[0].Nsym();
-    vector<Symmetry> tmpSyms = bonds[0].syms();
+    std::vector<Symmetry> tmpSyms = bonds[0].syms();
+    this->syms_cache = vec_clone(tmpSyms);
 
     cytnx_uint32 N_ket = 0;
     for (cytnx_uint64 i = 0; i < bonds.size(); i++) {
@@ -46,9 +123,6 @@ namespace cytnx {
                       "BlockFermionicUniTensor!.%s",
                       "\n");
 
-      // check rank-0 bond:
-      cytnx_error_msg(bonds[i].dim() == 0,
-                      "[ERROR][BlockFermionicUniTensor] All bonds must have dimension >=1%s", "\n");
       // check symmetry and type:
       cytnx_error_msg(
         bonds[i].Nsym() != N_symmetry,
@@ -89,14 +163,14 @@ namespace cytnx {
 
     // check labels:
     if (in_labels.size() == 0) {
-      for (cytnx_int64 i = 0; i < bonds.size(); i++) this->_labels.push_back(to_string(i));
+      for (cytnx_int64 i = 0; i < bonds.size(); i++) this->_labels.push_back(std::to_string(i));
 
     } else {
       // check bonds & labels dim
       cytnx_error_msg(bonds.size() != in_labels.size(), "%s",
                       "[ERROR] labels must have same length as # of bonds.");
 
-      std::vector<string> tmp = vec_unique(in_labels);
+      std::vector<std::string> tmp = vec_unique(in_labels);
       cytnx_error_msg(tmp.size() != in_labels.size(),
                       "[ERROR] labels cannot contain duplicated elements.%s", "\n");
       this->_labels = in_labels;
@@ -130,15 +204,11 @@ namespace cytnx {
     this->_bonds = vec_clone(bonds);
     this->_is_braket_form = this->_update_braket();
 
-    // vector<cytnx_uint64> blocklens;
-    // vector<vector<cytnx_uint64>> blocksizes;
-    // cytnx_uint64 totblocksize = 0;
-
     if (this->_is_diag) {
       for (int b = 0; b < this->_bonds[0].qnums().size(); b++) {
         this->_inner_to_outer_idx.push_back({(cytnx_uint64)b, (cytnx_uint64)b});
         if (!no_alloc) {
-          this->_blocks.push_back(zeros(this->_bonds[0]._impl->_degs[b], dtype, device));
+          this->_blocks.push_back(zeros({this->_bonds[0]._impl->_degs[b]}, dtype, device));
         } else {
           this->_blocks.push_back(Tensor({this->_bonds[0]._impl->_degs[b]}, dtype, device, false));
         }
@@ -153,32 +223,17 @@ namespace cytnx {
       bool fin = false;
       while (1) {
         // get elem
-        // cout << "start!" << endl;
-        // cytnx::vec_print_simple(std::cout , Loc);
         this->_fx_get_total_fluxs(Loc, this->_bonds[0].syms(), tot_qns);
-
-        // std::cout << "Loc: ";
-        // cytnx::vec_print_simple(std::cout, Loc);
-        // std::cout << "tot_flx: ";
-        // cytnx::vec_print_simple(std::cout, tot_qns);
 
         // if exists:
         if (std::all_of(tot_qns.begin(), tot_qns.end(), [](const int &i) { return i == 0; })) {
-          // get size & init block!
+          // init block!
+          for (cytnx_int32 i = 0; i < Loc.size(); i++) {
+            size[i] = this->_bonds[i]._impl->_degs[Loc[i]];
+          }
           if (!no_alloc) {
-            // cytnx_uint64 blockNelem = 1;
-            for (cytnx_int32 i = 0; i < Loc.size(); i++) {
-              size[i] = this->_bonds[i]._impl->_degs[Loc[i]];
-              // blockNelem *= size[i];
-            }
             this->_blocks.push_back(zeros(size, dtype, device));
-            // blocklens.push_back(blockNelem);
-            // blocksizes.push_back(size);
-            // totblocksize += blockNelem;
           } else {
-            for (cytnx_int32 i = 0; i < Loc.size(); i++) {
-              size[i] = this->_bonds[i]._impl->_degs[Loc[i]];
-            }
             this->_blocks.push_back(Tensor(size, dtype, device, false));
           }
           // push its loc
@@ -191,7 +246,6 @@ namespace cytnx {
             continue;
           } else {
             Loc.back() += 1;
-            // cout << "+1 at loc:" << Loc.size()-1 <<endl;
             while (Loc.size() != this->_bonds.size()) {
               Loc.push_back(0);
             }
@@ -233,6 +287,15 @@ namespace cytnx {
                                                    const std::vector<Bond> &bonds,
                                                    const Tensor &block) const {
     //[21 Aug 2024] This is a copy from BlockUniTensor
+    if (bonds.empty()) {
+      cytnx_error_msg(Nin != 0 || Nout != 0 || !qn_indices.empty(),
+                      "[ERROR][BlockFermionicUniTensor] invalid rank-0 block metadata.%s", "\n");
+      os << "   rank-0 scalar block\n";
+      os << "   shape:\t";
+      vec_print_simple(os, block.shape());
+      return;
+    }
+
     cytnx_uint64 Total_line = Nin < Nout ? Nout : Nin;
 
     std::vector<std::string> Lside(Total_line);
@@ -246,29 +309,29 @@ namespace cytnx {
     for (int i = 0; i < Total_line; i++) {
       // Lside:
       if (i < Nin) {
-        Lside[i] += "[" + to_string(qn_indices[i]) + "] ";
+        Lside[i] += "[" + std::to_string(qn_indices[i]) + "] ";
         for (int s = 0; s < bonds[0].Nsym(); s++) {
           Lside[i] += bonds[0]._impl->_syms[s].stype_str() + "(" +
-                      to_string(bonds[i]._impl->_qnums[qn_indices[i]][s]) + ")";
+                      std::to_string(bonds[i]._impl->_qnums[qn_indices[i]][s]) + ")";
         }
         if (Lmax < Lside[i].size()) Lmax = Lside[i].size();
 
-        MidL[i] += to_string(block.shape()[i]);
+        MidL[i] += std::to_string(block.shape()[i]);
         if (mL < MidL[i].size()) mL = MidL[i].size();
       }
 
       // Rside:
       if (i < Nout) {
-        Rside[i] += "[" + to_string(qn_indices[Nin + i]) + "] ";
+        Rside[i] += "[" + std::to_string(qn_indices[Nin + i]) + "] ";
         for (int s = 0; s < bonds[0].Nsym(); s++) {
           Rside[i] += bonds[0]._impl->_syms[s].stype_str() + "(" +
-                      to_string(bonds[Nin + i]._impl->_qnums[qn_indices[Nin + i]][s]) + ")";
+                      std::to_string(bonds[Nin + i]._impl->_qnums[qn_indices[Nin + i]][s]) + ")";
         }
         // check if is_diag = true:
         if (block.shape().size() == 1 && bonds.size() == 2)
-          MidR[i] += to_string(block.shape()[i]);
+          MidR[i] += std::to_string(block.shape()[i]);
         else
-          MidR[i] += to_string(block.shape()[Nin + i]);
+          MidR[i] += std::to_string(block.shape()[Nin + i]);
         if (mR < MidR[i].size()) mR = MidR[i].size();
       }
     }
@@ -276,13 +339,13 @@ namespace cytnx {
     // filling space:
     for (int i = 0; i < Total_line; i++) {
       if (Lside[i].size() < Lmax) {
-        Lside[i] += string(" ") * (Lmax - Lside[i].size());
+        Lside[i] += std::string(" ") * (Lmax - Lside[i].size());
       }
       if (MidL[i].size() < mL) {
-        MidL[i] += string(" ") * (mL - MidL[i].size());
+        MidL[i] += std::string(" ") * (mL - MidL[i].size());
       }
       if (MidR[i].size() < mR) {
-        MidR[i] += string(" ") * (mR - MidR[i].size());
+        MidR[i] += std::string(" ") * (mR - MidR[i].size());
       }
     }
 
@@ -290,8 +353,8 @@ namespace cytnx {
     //  3spacing, Lmax , 5 for arrow
     std::string empty_line =
       (std::string(" ") * (3 + Lmax + 5)) + "| " + std::string(" ") * (mL + 5 + mR) + " |";
-    os << (std::string(" ") * (3 + Lmax + 5)) << std::string("-") * (4 + mL + mR + 5) << endl;
-    os << empty_line << endl;
+    os << (std::string(" ") * (3 + Lmax + 5)) << std::string("-") * (4 + mL + mR + 5) << std::endl;
+    os << empty_line << std::endl;
 
     std::string bks;
     for (int i = 0; i < Total_line; i++) {
@@ -315,11 +378,11 @@ namespace cytnx {
         bks = "";
       }
 
-      os << bks << Rside[i] << endl;
-      os << empty_line << endl;
+      os << bks << Rside[i] << std::endl;
+      os << empty_line << std::endl;
     }
 
-    os << (std::string(" ") * (3 + Lmax + 5)) << std::string("-") * (4 + mL + mR + 5) << endl;
+    os << (std::string(" ") * (3 + Lmax + 5)) << std::string("-") * (4 + mL + mR + 5) << std::endl;
   }
 
   void BlockFermionicUniTensor::print_block(const cytnx_int64 &idx, const bool &full_info) const {
@@ -335,27 +398,6 @@ namespace cytnx {
     if (this->_is_diag) os << " *is_diag: True\n";
     os << "BLOCK [#" << idx << "]\n";
     os << "fermionic sign = " << (this->_signflip[idx] ? -1 : +1) << "\n";
-    /*
-    os << "  |-Qn indices for each axis:\n   {\t";
-    for(int s=0;s<this->_inner_to_outer_idx[idx].size();s++){
-        os << this->_inner_to_outer_idx[idx][s] << "\t";
-    }
-    os << "}" << endl;
-    os << "\t";
-    for(int s=0;s<this->_bonds.size();s++){
-        os << ((this->_bonds[s].type()>0)?"OUT":"IN") << "\t";
-    }
-    os << endl;
-    os << "  |-Qn for each axis:\n";
-    for(int s=0;s<this->_bonds[0].Nsym();s++){
-        os << " " <<this->_bonds[0]._impl->_syms[s].stype_str() << ":\t";
-        for(int l=0;l<this->_blocks[idx].shape().size();l++){
-            os << std::showpos <<
-    this->_bonds[l]._impl->_qnums[this->_inner_to_outer_idx[idx][l]][s] << "\t";
-        }
-        os << std::noshowpos << endl;
-    }
-    */
     os << " |- []   : Qn index \n";
     os << " |- Sym(): Qnum of correspond symmetry\n";
     this->beauty_print_block(os, this->_rowrank, this->_labels.size() - this->_rowrank,
@@ -364,9 +406,10 @@ namespace cytnx {
     if (full_info)
       os << this->_blocks[idx];
     else {
-      os << "  |-dtype:\t" << Type.getname(this->_blocks[idx].dtype()) << endl;
-      os << "  |-device:\t" << Device.getname(this->_blocks[idx].device()) << endl;
-      os << "  |-contiguous:\t" << (this->_blocks[idx].is_contiguous() ? "True" : "False") << endl;
+      os << "  |-dtype:\t" << Type.getname(this->_blocks[idx].dtype()) << std::endl;
+      os << "  |-device:\t" << Device.getname(this->_blocks[idx].device()) << std::endl;
+      os << "  |-contiguous:\t" << (this->_blocks[idx].is_contiguous() ? "True" : "False")
+         << std::endl;
       os << "  |-shape:\t";
       vec_print_simple(os, this->_blocks[idx].shape());
     }
@@ -402,7 +445,7 @@ namespace cytnx {
     os << "Symmetries: ";
     for(int s=0;s<this->_bonds[0].Nsym();s++)
         os << this->_bonds[0]._impl->_syms[s].stype_str() << " ";
-    os << endl;
+    os << std::endl;
     */
 
     // print each blocks with its qnum!
@@ -410,27 +453,6 @@ namespace cytnx {
       this->print_block(b, full_info);
     }
 
-    /*
-      auto tmp_qnums = in.get_blocks_qnums();
-      std::vector<Tensor> tmp = in.get_blocks_(true);
-      sprintf(buffer, "BLOCKS:: %s", "\n");
-      os << std::string(buffer);
-      os << "=============\n";
-
-      if (!in.is_contiguous()) {
-        cytnx_warning_msg(
-          true,
-          "[WARNING][Symmetric] cout/print UniTensor on a non-contiguous UniTensor. the blocks "
-          "appears here could be different than the current shape of UniTensor.%s",
-          "\n");
-      }
-      for (cytnx_uint64 i = 0; i < tmp.size(); i++) {
-        os << "Qnum:" << tmp_qnums[i] << std::endl;
-        os << tmp[i] << std::endl;
-        os << "=============\n";
-      }
-      os << "-------- end of print ---------\n";
-    */
     free(buffer);
   }
 
@@ -483,17 +505,17 @@ namespace cytnx {
     for (cytnx_uint64 i = 0; i < vl; i++) {
       if (i < Nin) {
         if (Space_Llabel_max < this->_labels[i].size()) Space_Llabel_max = this->_labels[i].size();
-        if (Space_Ldim_max < to_string(this->_bonds[i].dim()).size())
-          Space_Ldim_max = to_string(this->_bonds[i].dim()).size();
+        if (Space_Ldim_max < std::to_string(this->_bonds[i].dim()).size())
+          Space_Ldim_max = std::to_string(this->_bonds[i].dim()).size();
       }
       if (i < Nout) {
-        if (Space_Rdim_max < to_string(this->_bonds[Nin + i].dim()).size())
-          Space_Rdim_max = to_string(this->_bonds[Nin + i].dim()).size();
+        if (Space_Rdim_max < std::to_string(this->_bonds[Nin + i].dim()).size())
+          Space_Rdim_max = std::to_string(this->_bonds[Nin + i].dim()).size();
       }
     }
-    string LallSpace = (string(" ") * (Space_Llabel_max + 3 + 1));
-    string MallSpace = string(" ") * (1 + Space_Ldim_max + 5 + Space_Rdim_max + 1);
-    string M_dashes = string("-") * (1 + Space_Ldim_max + 5 + Space_Rdim_max + 1);
+    std::string LallSpace = (std::string(" ") * (Space_Llabel_max + 3 + 1));
+    std::string MallSpace = std::string(" ") * (1 + Space_Ldim_max + 5 + Space_Rdim_max + 1);
+    std::string M_dashes = std::string("-") * (1 + Space_Ldim_max + 5 + Space_Rdim_max + 1);
 
     std::string tmpss;
     sprintf(buffer, "%s row %s col %s", LallSpace.c_str(), MallSpace.c_str(), "\n");
@@ -513,8 +535,8 @@ namespace cytnx {
         memset(llbl, 0, sizeof(char) * BUFFsize);
         tmpss = this->_labels[i] + std::string(" ") * (Space_Llabel_max - this->_labels[i].size());
         sprintf(l, "%s %s", tmpss.c_str(), bks.c_str());
-        tmpss = to_string(this->_bonds[i].dim()) +
-                std::string(" ") * (Space_Ldim_max - to_string(this->_bonds[i].dim()).size());
+        tmpss = std::to_string(this->_bonds[i].dim()) +
+                std::string(" ") * (Space_Ldim_max - std::to_string(this->_bonds[i].dim()).size());
         sprintf(llbl, "%s", tmpss.c_str());
       } else {
         memset(l, 0, sizeof(char) * BUFFsize);
@@ -534,8 +556,9 @@ namespace cytnx {
 
         sprintf(r, "%s %s", bks.c_str(), this->_labels[Nin + i].c_str());
 
-        tmpss = to_string(this->_bonds[Nin + i].dim()) +
-                std::string(" ") * (Space_Rdim_max - to_string(this->_bonds[Nin + i].dim()).size());
+        tmpss =
+          std::to_string(this->_bonds[Nin + i].dim()) +
+          std::string(" ") * (Space_Rdim_max - std::to_string(this->_bonds[Nin + i].dim()).size());
         sprintf(rlbl, "%s", tmpss.c_str());
 
       } else {
@@ -573,13 +596,12 @@ namespace cytnx {
   }
 
   boost::intrusive_ptr<UniTensor_base> BlockFermionicUniTensor::contiguous() {
-    //[21 Aug 2024] This is a copy from BlockUniTensor;
+    //[21 Aug 2024] This is a copy from BlockUniTensor; changed to create a BlockFermionicUniTensor
     if (this->is_contiguous()) {
       boost::intrusive_ptr<UniTensor_base> out(this);
       return out;
     } else {
-      BlockFermionicUniTensor *tmp = new BlockFermionicUniTensor();
-      tmp = this->clone_meta(true, true);
+      boost::intrusive_ptr<BlockFermionicUniTensor> tmp = this->clone_meta(true, true);
       tmp->_blocks.resize(this->_blocks.size());
       for (unsigned int b = 0; b < this->_blocks.size(); b++) {
         if (this->_blocks[b].is_contiguous()) {
@@ -588,8 +610,7 @@ namespace cytnx {
           tmp->_blocks[b] = this->_blocks[b].contiguous();
         }
       }
-      boost::intrusive_ptr<UniTensor_base> out(tmp);
-      return out;
+      return tmp;
     }
   }
 
@@ -604,7 +625,7 @@ namespace cytnx {
   }
 
   boost::intrusive_ptr<UniTensor_base> BlockFermionicUniTensor::apply() {
-    BlockFermionicUniTensor *tmp = this->clone_meta(true, true);
+    boost::intrusive_ptr<BlockFermionicUniTensor> tmp = this->clone_meta(true, true);
     for (cytnx_int64 i = 0; i < this->_blocks.size(); i++) {
       if (tmp->_signflip[i]) {
         tmp->_blocks.push_back(-(this->_blocks[i]));
@@ -613,11 +634,12 @@ namespace cytnx {
         tmp->_blocks.push_back(this->_blocks[i].clone());
       }
     }
-    return boost::intrusive_ptr<UniTensor_base>(tmp);
+    return tmp;
   }
 
   std::vector<Symmetry> BlockFermionicUniTensor::syms() const {
     //[21 Aug 2024] This is a copy from BlockUniTensor;
+    if (!this->syms_cache.empty() || this->_bonds.empty()) return this->syms_cache;
     return this->_bonds[0].syms();
   }
 
@@ -625,7 +647,7 @@ namespace cytnx {
     const std::vector<cytnx_int64> &mapper, const cytnx_int64 &rowrank) {
     //[21 Aug 2024] This is a copy from BlockUniTensor; additionally, _swapsigns_ is called to
     // update the sign struture
-    BlockFermionicUniTensor *out_raw = this->clone_meta(true, true);
+    boost::intrusive_ptr<BlockFermionicUniTensor> out_raw = this->clone_meta(true, true);
     out_raw->_blocks.resize(this->_blocks.size());
 
     std::vector<cytnx_uint64> mapper_u64 = std::vector<cytnx_uint64>(mapper.begin(), mapper.end());
@@ -647,6 +669,7 @@ namespace cytnx {
         cytnx_error_msg(rowrank != 1,
                         "[ERROR][BlockFermionicUniTensor] is_diag=true must have rowrank=1.%s",
                         "\n");
+      out_raw->_blocks = this->_blocks;
       out_raw->_is_braket_form = out_raw->_update_braket();
 
     } else {
@@ -664,25 +687,26 @@ namespace cytnx {
       }
       out_raw->_is_braket_form = out_raw->_update_braket();
     }
-    boost::intrusive_ptr<UniTensor_base> out(out_raw);
 
-    return out;
+    return out_raw;
   }
 
   boost::intrusive_ptr<UniTensor_base> BlockFermionicUniTensor::permute(
     const std::vector<std::string> &mapper, const cytnx_int64 &rowrank) {
     //[21 Aug 2024] This is a copy from BlockUniTensor; calls permute(std::vector<cytnx_int64>)
-    // which takes care of the fermionic sign struture
-    BlockFermionicUniTensor *out_raw = this->clone_meta(true, true);
+    // which takes care of the fermionic sign struture; also, creates a BlockFermionicUniTensor
+    boost::intrusive_ptr<BlockFermionicUniTensor> out_raw = this->clone_meta(true, true);
     out_raw->_blocks.resize(this->_blocks.size());
 
     std::vector<cytnx_int64> mapper_i64;
     // cytnx_error_msg(true,"[Developing!]%s","\n");
-    std::vector<string>::iterator it;
+    std::vector<std::string>::iterator it;
     for (cytnx_int64 i = 0; i < mapper.size(); i++) {
       it = std::find(out_raw->_labels.begin(), out_raw->_labels.end(), mapper[i]);
-      cytnx_error_msg(it == out_raw->_labels.end(),
-                      "[ERROR] label %s does not exist in current UniTensor.\n", mapper[i].c_str());
+      cytnx_error_msg(
+        it == out_raw->_labels.end(),
+        "[ERROR][BlockFermionicUniTensor][permute] Label '%s' does not exist in UniTensor '%s'.\n",
+        mapper[i].c_str(), this->_name.c_str());
       mapper_i64.push_back(std::distance(out_raw->_labels.begin(), it));
     }
 
@@ -716,7 +740,10 @@ namespace cytnx {
       // inner_to_outer permute!
       for (cytnx_int64 b = 0; b < this->_inner_to_outer_idx.size(); b++) {
         this->_inner_to_outer_idx[b] = vec_map(this->_inner_to_outer_idx[b], mapper_u64);
-        this->_blocks[b].permute_(mapper_u64);
+        // Build new block metadata via the non-mutating Tensor::permute() and rebind _blocks[b]
+        // to it, rather than mutating the (possibly shared) block Tensor in place with
+        // permute_(), so other UniTensors sharing the same block are not corrupted (#724).
+        this->_blocks[b] = this->_blocks[b].permute(mapper_u64);
       }
 
       if (rowrank >= 0) {
@@ -739,8 +766,10 @@ namespace cytnx {
     std::vector<std::string>::iterator it;
     for (cytnx_uint64 i = 0; i < mapper.size(); i++) {
       it = std::find(this->_labels.begin(), this->_labels.end(), mapper[i]);
-      cytnx_error_msg(it == this->_labels.end(),
-                      "[ERROR] label %d does not exist in current UniTensor.\n", mapper[i].c_str());
+      cytnx_error_msg(
+        it == this->_labels.end(),
+        "[ERROR][BlockFermionicUniTensor][permute_] Label '%s' does not exist in UniTensor '%s'.\n",
+        mapper[i].c_str(), this->_name.c_str());
       mapper_i64.push_back(std::distance(this->_labels.begin(), it));
     }
     this->permute_(mapper_i64, rowrank);
@@ -750,7 +779,7 @@ namespace cytnx {
     const std::vector<cytnx_int64> &mapper, const cytnx_int64 &rowrank) {
     //[21 Aug 2024] This is a copy from BlockUniTensor; no sign flips are applied. Use with caution,
     // this is usually not what you want!!!
-    BlockFermionicUniTensor *out_raw = this->clone_meta(true, true);
+    boost::intrusive_ptr<BlockFermionicUniTensor> out_raw = this->clone_meta(true, true);
     out_raw->_blocks.resize(this->_blocks.size());
 
     // based on BlockUniTensor.permute but calls _swapsigns_
@@ -773,6 +802,7 @@ namespace cytnx {
         cytnx_error_msg(rowrank != 1,
                         "[ERROR][BlockFermionicUniTensor] is_diag=true must have rowrank=1.%s",
                         "\n");
+      out_raw->_blocks = this->_blocks;
       out_raw->_is_braket_form = out_raw->_update_braket();
 
     } else {
@@ -790,29 +820,28 @@ namespace cytnx {
       }
       out_raw->_is_braket_form = out_raw->_update_braket();
     }
-    boost::intrusive_ptr<UniTensor_base> out(out_raw);
 
-    return out;
+    return out_raw;
   }
 
   boost::intrusive_ptr<UniTensor_base> BlockFermionicUniTensor::permute_nosignflip(
     const std::vector<std::string> &mapper, const cytnx_int64 &rowrank) {
     //[21 Aug 2024] This is a copy from BlockUniTensor; no sign flips are applied. Use with caution,
     // this is usually not what you want!!!
-    BlockFermionicUniTensor *out_raw = this->clone_meta(true, true);
+    boost::intrusive_ptr<BlockFermionicUniTensor> out_raw = this->clone_meta(true, true);
     out_raw->_blocks.resize(this->_blocks.size());
 
     std::vector<cytnx_int64> mapper_i64;
     // cytnx_error_msg(true,"[Developing!]%s","\n");
-    std::vector<string>::iterator it;
+    std::vector<std::string>::iterator it;
     for (cytnx_int64 i = 0; i < mapper.size(); i++) {
       it = std::find(out_raw->_labels.begin(), out_raw->_labels.end(), mapper[i]);
       cytnx_error_msg(it == out_raw->_labels.end(),
-                      "[ERROR] label %s does not exist in current UniTensor.\n", mapper[i].c_str());
+                      "[ERROR][BlockFermionicUniTensor][permute_nosignflip] Label '%s' does not "
+                      "exist in UniTensor '%s'.\n",
+                      mapper[i].c_str(), this->_name.c_str());
       mapper_i64.push_back(std::distance(out_raw->_labels.begin(), it));
     }
-    cout << "Mapper: " << mapper_i64 << endl;
-    cout << "labels: " << _labels << endl;
 
     return this->permute_nosignflip(mapper_i64, rowrank);
   }
@@ -844,7 +873,10 @@ namespace cytnx {
       // inner_to_outer permute!
       for (cytnx_int64 b = 0; b < this->_inner_to_outer_idx.size(); b++) {
         this->_inner_to_outer_idx[b] = vec_map(this->_inner_to_outer_idx[b], mapper_u64);
-        this->_blocks[b].permute_(mapper_u64);
+        // Build new block metadata via the non-mutating Tensor::permute() and rebind _blocks[b]
+        // to it, rather than mutating the (possibly shared) block Tensor in place with
+        // permute_(), so other UniTensors sharing the same block are not corrupted (#724).
+        this->_blocks[b] = this->_blocks[b].permute(mapper_u64);
       }
 
       if (rowrank >= 0) {
@@ -868,7 +900,9 @@ namespace cytnx {
     for (cytnx_uint64 i = 0; i < mapper.size(); i++) {
       it = std::find(this->_labels.begin(), this->_labels.end(), mapper[i]);
       cytnx_error_msg(it == this->_labels.end(),
-                      "[ERROR] label %d does not exist in current UniTensor.\n", mapper[i].c_str());
+                      "[ERROR][BlockFermionicUniTensor][permute_nosignflip_] Label '%s' does not "
+                      "exist in UniTensor '%s'.\n",
+                      mapper[i].c_str(), this->_name.c_str());
       mapper_i64.push_back(std::distance(this->_labels.begin(), it));
     }
     this->permute_nosignflip_(mapper_i64, rowrank);
@@ -884,15 +918,11 @@ namespace cytnx {
       // get the parities
       std::vector<cytnx::cytnx_uint64> qindices =
         this->_inner_to_outer_idx[b];  // quantum indices for each block
-      // std::cout << "[DEBUG] Block " << b << " qnums: " << qindices << std::endl;
       // find the fermion parity for each quantum index
       std::vector<fermionParity> parities(qindices.size());
       for (cytnx_int64 qnum = 0; qnum < qindices.size(); qnum++) {
         parities[qnum] = this->_bonds[qnum]._impl->get_fermion_parity(
           this->_bonds[qnum]._impl->_qnums[qindices[qnum]]);
-        // std::cout << "[DEBUG] Block " << b << ", Qindex[" << qnum << "] = " << qindices[qnum]
-        //           << " Qnums = " << this->_bonds[qnum]._impl->_qnums[qindices[qnum]] << endl;
-        // std::cout << "[DEBUG] Parity: " << parities[qnum] << endl;
       }
 
       // permute; the goal is to permute until we arrive at an ordered list [0,1,2,3,4]
@@ -910,8 +940,8 @@ namespace cytnx {
         std::vector<cytnx_uint64>(mapper.begin(), mapper.end());
       cytnx_int64 actind;
       fermionParity actparity;
+      // permute; we exchange i with permutation[i], until permutation[i] == i
       for (cytnx_int64 qnum = 0; qnum < qindices.size(); qnum++) {
-        // cout << "[DEBUG] permutation[" << qnum << "] = " << permutation[qnum] << endl;
         while (permutation[qnum] != qnum) {  // exchange until the correct qindex is here
           actind = permutation[qnum];  // want to exchange qnum <-> actind;
                                        // then, permutation[actind] == actind
@@ -920,19 +950,10 @@ namespace cytnx {
           if (actparity == ODD) {
             if (parities[actind] == ODD) {  // both fermionic, one sign flip
               signs[b] = !signs[b];
-              // cout << "[DEBUG] signs[" << b << "] flipped to " << signs[b]
-              //      << " because parities[permutation[actind=" << actind
-              //      << "]=" << permutation[actind] << "] and parities[actind=" << actind
-              //      << "] are both ODD" << endl;
             } else {  // one fermionic, sign flip for each intermediate fermion
               for (cytnx_int64 intqnum = qnum + 1; intqnum < actind; intqnum++) {
                 if (parities[permutation[intqnum]] == ODD) {
                   signs[b] = !signs[b];
-                  // cout << "[DEBUG] signs[" << b << "] flipped to " << signs[b]
-                  //      << " because parities[permutation[actind=" << actind
-                  //      << "]=" << permutation[actind]
-                  //      << "] and parities[permutation[intqnum=" << intqnum
-                  //      << "]=" << permutation[intqnum] << "] are both ODD" << endl;
                 }
               }
             }
@@ -942,28 +963,15 @@ namespace cytnx {
               for (cytnx_int64 intqnum = qnum + 1; intqnum < actind; intqnum++) {
                 if (parities[permutation[intqnum]] == ODD) {
                   signs[b] = !signs[b];
-                  // cout << "[DEBUG] signs[" << b << "] flipped to " << signs[b]
-                  //      << " because parities[actind=" << actind
-                  //      << "] and parities[permutation[intqnum=" << intqnum
-                  //      << "]=" << permutation[intqnum] << "] are both ODD" << endl;
                 }
               }
             }
             // else{  //both bosonic, do nothing
             // }
           }
-          // cout << "[DEBUG] permutation before permute: " << endl
-          //      << permutation << "; signs before permute: " << endl
-          //      << parities << endl;
-          // cout << "[DEBUG] qnum = " << qnum << "; actind = " << actind
-          //      << "; permutation[actind] = " << permutation[actind] << endl;
           // exchange the sites
           permutation[qnum] = permutation[actind];
           permutation[actind] = actind;
-          // cout << "[DEBUG] permutation after permute: " << endl
-          //      << permutation << "; signs after permute:" << endl
-          //      << parities << endl;
-          // cout << "[DEBUG] signflip = " << signs[b] << endl;
         }
       }
       // this->_signflip[b] = signflip;
@@ -981,47 +989,29 @@ namespace cytnx {
       // find parities
       std::vector<cytnx::cytnx_uint64> qindices =
         this->_inner_to_outer_idx[b];  // quantum indices for each block
-      // std::cout << "[DEBUG] Block " << b << " qnums: " << qindices << std::endl;
       // find the fermion parity for each quantum index
       std::vector<fermionParity> parities(qindices.size());
       for (cytnx_uint64 qnum = 0; qnum < qindices.size(); qnum++) {
         parities[qnum] = this->_bonds[qnum]._impl->get_fermion_parity(
           this->_bonds[qnum]._impl->_qnums[qindices[qnum]]);
-        // std::cout << "[DEBUG] Block " << b << ", Qindex[" << qnum << "] = " << qindices[qnum] <<
-        // " Qnums = " << this->_bonds[qnum]._impl->_qnums[qindices[qnum]] << endl; cout << "Parity:
-        // " << parities[qnum] << endl;
       }
       std::vector<cytnx_uint64> permutation =
         std::vector<cytnx_uint64>(mapper.begin(), mapper.end());
       cytnx_uint64 actind;
       fermionParity actparity;
-      // cout << "[DEBUG] permutation = " << permutation << endl;
-      // cout << "[DEBUG] parities = " << parities << endl;
       // permute; we exchange i with permutation[i], until permutation[i] == i
       for (cytnx_uint64 qnum = 0; qnum < qindices.size(); qnum++) {
-        // cout << "[DEBUG] permutation[" << qnum << "] = " << permutation[qnum] << endl;
-        // cout << "[DEBUG] parity[" << qnum << "] = " << parities[qnum] << endl;
         while (permutation[qnum] != qnum) {  // exchange until the correct qindex is here
           actind = permutation[qnum];
           actparity = parities[permutation[actind]];
-          // cout << "[DEBUG] parities[" << permutation[actind] << "] = " << actparity << ";
-          // parities[" << actind << "] = " << parities[actind] << endl; find the sign flips of the
-          // exchange, depending on the statistics of qnum and actind
+          // find the sign flips of the exchange, depending on the statistics of qnum and actind
           if (actparity == ODD) {
             if (parities[actind] == ODD) {  // both fermionic, one sign flip
               signs[b] = !signs[b];
-              // cout << "[DEBUG] signs[" << b << "] flipped to " << signs[b] << " because
-              // parities[" << permutation[actind] << "] = ODD and parities[" << actind << "] = ODD"
-              // << endl;
             } else {  // one fermionic, sign flip for each intermediate fermion
               for (cytnx_uint64 intqnum = qnum + 1; intqnum < actind; intqnum++) {
-                // cout << "[DEBUG] intqnum = " << intqnum << "; permutation[intqnum] = " <<
-                // permutation[intqnum] << "; parity = " << parities[permutation[intqnum]] << endl;
                 if (parities[permutation[intqnum]] == ODD) {
                   signs[b] = !signs[b];
-                  // cout << "[DEBUG] signs[" << b << "] flipped to " << signs[b] << " because
-                  // parities[" << permutation[actind] << "] = ODD and parities[" <<
-                  // permutation[intqnum] << "] = ODD" << endl;
                 }
               }
             }
@@ -1029,29 +1019,19 @@ namespace cytnx {
             if (parities[actind] ==
                 ODD) {  // one fermionic, sign flip for each intermediate fermion
               for (cytnx_uint64 intqnum = qnum + 1; intqnum < actind; intqnum++) {
-                // cout << "[DEBUG] intqnum = " << intqnum << "; permutation[intqnum] = " <<
-                // permutation[intqnum] << "; parity = " << parities[permutation[intqnum]] << endl;
                 if (parities[permutation[intqnum]] == ODD) {
                   signs[b] = !signs[b];
-                  // cout << "[DEBUG] signs[" << b << "] flipped to " << signs[b] << " because
-                  // parities[" << permutation[actind] << "] = ODD and parities[" <<
-                  // permutation[intqnum] << "] = ODD" << endl;
                 }
               }
             }
             // else{  //both bosonic, do nothing
             // }
           }
-          // cout << "[DEBUG] permutation before permute: " << endl << permutation << "; signs
-          // before permute: " << endl << parities << endl; cout << "qnum = " << qnum << "; actind =
-          // " << actind << "; permutation[actind] = " << permutation[actind] << endl; exchange the
-          // sites
+          // exchange the sites
           permutation[qnum] = permutation[actind];
           permutation[actind] = actind;
           // parities[qnum] = parities[actind];
           // parities[actind] = actparity;
-          // cout << "[DEBUG] permutation after permute: " << endl << permutation << "; signs after
-          // permute: " << endl <<  parities << endl; cout << "signflip = " << signs[b] << endl;
         }
       }
       // this->_signflip[b] = signflip;
@@ -1072,7 +1052,6 @@ namespace cytnx {
                     "cannot be larger than the number of bonds.%s",
                     "\n");
     cytnx_uint64 firstcontr = this->_bonds.size() - contrno;
-    // cout << "[DEBUG] contrno = " << contrno << "; firstcontr = " << firstcontr << endl;
 
     std::vector<bool> signs = this->_signflip;
 
@@ -1080,58 +1059,36 @@ namespace cytnx {
       // find parities
       std::vector<cytnx::cytnx_uint64> qindices =
         this->_inner_to_outer_idx[b];  // quantum indices for each block
-      // std::cout << "[DEBUG] Block " << b << " qnums: " << qindices << std::endl;
       // find the fermion parity for each quantum index
       std::vector<fermionParity> parities(qindices.size());
       for (cytnx_int64 qnum = 0; qnum < qindices.size(); qnum++) {
         parities[qnum] = this->_bonds[qnum]._impl->get_fermion_parity(
           this->_bonds[qnum]._impl->_qnums[qindices[qnum]]);
-        // std::cout << "[DEBUG] Block " << b << ", Qindex[" << qnum << "] = " << qindices[qnum] <<
-        // " Qnums = " << this->_bonds[qnum]._impl->_qnums[qindices[qnum]] << endl; cout << "Parity:
-        // " << parities[qnum] << endl;
       }
       std::vector<cytnx_uint64> permutation =
         std::vector<cytnx_uint64>(mapper.begin(), mapper.end());
       cytnx_int64 actind;
       fermionParity actparity;
-      // cout << "[DEBUG] permutation = " << permutation << endl;
-      // cout << "[DEBUG] parities = " << parities << endl;
       // sign flips for reversed order
       for (cytnx_int64 qnum = firstcontr; qnum < qindices.size(); qnum++) {
         actind = permutation[qnum];
         if (parities[actind] == ODD && this->_bonds[actind]._impl->_type == BD_KET) {
           signs[b] = !signs[b];
-          // cout << "[DEBUG] signs[" << b << "] flipped to " << signs[b] << endl;
-          // cout << "[DEBUG] Block " << b << " has a sign flip because a bond is of type  BD_KET;
-          // previous index = " << qnum << "; permuted index = " << actind << endl; cout << "[DEBUG]
-          // parities[" << actind << "] = " << parities[actind] << endl;
         }
       }
       // permute; we exchange i with permutation[i], until permutation[i] == i
       for (cytnx_int64 qnum = 0; qnum < qindices.size(); qnum++) {
-        // cout << "[DEBUG] permutation[" << qnum << "] = " << permutation[qnum] << endl;
-        // cout << "[DEBUG] parity[" << qnum << "] = " << parities[qnum] << endl;
         while (permutation[qnum] != qnum) {  // exchange until the correct qindex is here
           actind = permutation[qnum];
           actparity = parities[permutation[actind]];
-          // cout << "[DEBUG] parities[" << permutation[actind] << "] = " << actparity << ";
-          // parities[" << actind << "] = " << parities[actind] << endl; find the sign flips of the
-          // exchange, depending on the statistics of qnum and actind
+          // find the sign flips of the exchange, depending on the statistics of qnum and actind
           if (actparity == ODD) {
             if (parities[actind] == ODD) {  // both fermionic, one sign flip
               signs[b] = !signs[b];
-              // cout << "[DEBUG] signs[" << b << "] flipped to " << signs[b] << " because
-              // parities[" << permutation[actind] << "] = ODD and parities[" << actind << "] = ODD"
-              // << endl;
             } else {  // one fermionic, sign flip for each intermediate fermion
               for (cytnx_int64 intqnum = qnum + 1; intqnum < actind; intqnum++) {
-                // cout << "[DEBUG] intqnum = " << intqnum << "; permutation[intqnum] = " <<
-                // permutation[intqnum] << "; parity = " << parities[permutation[intqnum]] << endl;
                 if (parities[permutation[intqnum]] == ODD) {
                   signs[b] = !signs[b];
-                  // cout << "[DEBUG] signs[" << b << "] flipped to " << signs[b] << " because
-                  // parities[" << permutation[actind] << "] = ODD and parities[" <<
-                  // permutation[intqnum] << "] = ODD" << endl;
                 }
               }
             }
@@ -1139,29 +1096,19 @@ namespace cytnx {
             if (parities[actind] ==
                 ODD) {  // one fermionic, sign flip for each intermediate fermion
               for (cytnx_int64 intqnum = qnum + 1; intqnum < actind; intqnum++) {
-                // cout << "[DEBUG] intqnum = " << intqnum << "; permutation[intqnum] = " <<
-                // permutation[intqnum] << "; parity = " << parities[permutation[intqnum]] << endl;
                 if (parities[permutation[intqnum]] == ODD) {
                   signs[b] = !signs[b];
-                  // cout << "[DEBUG] signs[" << b << "] flipped to " << signs[b] << " because
-                  // parities[" << permutation[actind] << "] = ODD and parities[" <<
-                  // permutation[intqnum] << "] = ODD" << endl;
                 }
               }
             }
             // else{  //both bosonic, do nothing
             // }
           }
-          // cout << "[DEBUG] permutation before permute: " << endl << permutation << "; signs
-          // before permute: " << endl << parities << endl; cout << "qnum = " << qnum << "; actind =
-          // " << actind << "; permutation[actind] = " << permutation[actind] << endl; exchange the
-          // sites
+          // exchange the sites
           permutation[qnum] = permutation[actind];
           permutation[actind] = actind;
           // parities[qnum] = parities[actind];
           // parities[actind] = actparity;
-          // cout << "[DEBUG] permutation after permute: " << endl << permutation << "; signs after
-          // permute: " << endl <<  parities << endl; cout << "signflip = " << signs[b] << endl;
         }
       }
       // this->_signflip[b] = signflip;
@@ -1182,7 +1129,6 @@ namespace cytnx {
                     "cannot be larger than the number of bonds.%s",
                     "\n");
     cytnx_uint64 firstcontr = this->_bonds.size() - contrno;
-    // cout << "[DEBUG] contrno = " << contrno << "; firstcontr = " << firstcontr << endl;
 
     std::vector<bool> signs = this->_signflip;
 
@@ -1190,58 +1136,36 @@ namespace cytnx {
       // find parities
       std::vector<cytnx::cytnx_uint64> qindices =
         this->_inner_to_outer_idx[b];  // quantum indices for each block
-      // std::cout << "[DEBUG] Block " << b << " qnums: " << qindices << std::endl;
       // find the fermion parity for each quantum index
       std::vector<fermionParity> parities(qindices.size());
       for (cytnx_uint64 qnum = 0; qnum < qindices.size(); qnum++) {
         parities[qnum] = this->_bonds[qnum]._impl->get_fermion_parity(
           this->_bonds[qnum]._impl->_qnums[qindices[qnum]]);
-        // std::cout << "[DEBUG] Block " << b << ", Qindex[" << qnum << "] = " << qindices[qnum] <<
-        // " Qnums = " << this->_bonds[qnum]._impl->_qnums[qindices[qnum]] << endl; cout << "Parity:
-        // " << parities[qnum] << endl;
       }
       std::vector<cytnx_uint64> permutation =
         std::vector<cytnx_uint64>(mapper.begin(), mapper.end());
       cytnx_uint64 actind;
       fermionParity actparity;
-      // cout << "[DEBUG] permutation = " << permutation << endl;
-      // cout << "[DEBUG] parities = " << parities << endl;
       // sign flips for reversed order
       for (cytnx_uint64 qnum = firstcontr; qnum < qindices.size(); qnum++) {
         actind = permutation[qnum];
         if (parities[actind] == ODD && this->_bonds[actind]._impl->_type == BD_KET) {
           signs[b] = !signs[b];
-          // cout << "[DEBUG] signs[" << b << "] flipped to " << signs[b] << endl;
-          // cout << "[DEBUG] Block " << b << " has a sign flip because a bond is of type  BD_KET;
-          // previous index = " << qnum << "; permuted index = " << actind << endl; cout << "[DEBUG]
-          // parities[" << actind << "] = " << parities[actind] << endl;
         }
       }
       // permute; we exchange i with permutation[i], until permutation[i] == i
       for (cytnx_uint64 qnum = 0; qnum < qindices.size(); qnum++) {
-        // cout << "[DEBUG] permutation[" << qnum << "] = " << permutation[qnum] << endl;
-        // cout << "[DEBUG] parity[" << qnum << "] = " << parities[qnum] << endl;
         while (permutation[qnum] != qnum) {  // exchange until the correct qindex is here
           actind = permutation[qnum];
           actparity = parities[permutation[actind]];
-          // cout << "[DEBUG] parities[" << permutation[actind] << "] = " << actparity << ";
-          // parities[" << actind << "] = " << parities[actind] << endl; find the sign flips of the
-          // exchange, depending on the statistics of qnum and actind
+          // find the sign flips of the exchange, depending on the statistics of qnum and actind
           if (actparity == ODD) {
             if (parities[actind] == ODD) {  // both fermionic, one sign flip
               signs[b] = !signs[b];
-              // cout << "[DEBUG] signs[" << b << "] flipped to " << signs[b] << " because
-              // parities[" << permutation[actind] << "] = ODD and parities[" << actind << "] = ODD"
-              // << endl;
             } else {  // one fermionic, sign flip for each intermediate fermion
               for (cytnx_uint64 intqnum = qnum + 1; intqnum < actind; intqnum++) {
-                // cout << "[DEBUG] intqnum = " << intqnum << "; permutation[intqnum] = " <<
-                // permutation[intqnum] << "; parity = " << parities[permutation[intqnum]] << endl;
                 if (parities[permutation[intqnum]] == ODD) {
                   signs[b] = !signs[b];
-                  // cout << "[DEBUG] signs[" << b << "] flipped to " << signs[b] << " because
-                  // parities[" << permutation[actind] << "] = ODD and parities[" <<
-                  // permutation[intqnum] << "] = ODD" << endl;
                 }
               }
             }
@@ -1249,29 +1173,19 @@ namespace cytnx {
             if (parities[actind] ==
                 ODD) {  // one fermionic, sign flip for each intermediate fermion
               for (cytnx_uint64 intqnum = qnum + 1; intqnum < actind; intqnum++) {
-                // cout << "[DEBUG] intqnum = " << intqnum << "; permutation[intqnum] = " <<
-                // permutation[intqnum] << "; parity = " << parities[permutation[intqnum]] << endl;
                 if (parities[permutation[intqnum]] == ODD) {
                   signs[b] = !signs[b];
-                  // cout << "[DEBUG] signs[" << b << "] flipped to " << signs[b] << " because
-                  // parities[" << permutation[actind] << "] = ODD and parities[" <<
-                  // permutation[intqnum] << "] = ODD" << endl;
                 }
               }
             }
             // else{  //both bosonic, do nothing
             // }
           }
-          // cout << "[DEBUG] permutation before permute: " << endl << permutation << "; signs
-          // before permute: " << endl << parities << endl; cout << "qnum = " << qnum << "; actind =
-          // " << actind << "; permutation[actind] = " << permutation[actind] << endl; exchange the
-          // sites
+          // exchange the sites
           permutation[qnum] = permutation[actind];
           permutation[actind] = actind;
           // parities[qnum] = parities[actind];
           // parities[actind] = actparity;
-          // cout << "[DEBUG] permutation after permute: " << endl << permutation << "; signs after
-          // permute: " << endl <<  parities << endl; cout << "signflip = " << signs[b] << endl;
         }
       }
       // this->_signflip[b] = signflip;
@@ -1279,64 +1193,115 @@ namespace cytnx {
     return signs;
   }
 
-  boost::intrusive_ptr<UniTensor_base> BlockFermionicUniTensor::relabel(
-    //[21 Aug 2024] This is a copy from BlockUniTensor;
-    const std::vector<string> &new_labels) {
-    BlockFermionicUniTensor *tmp = this->clone_meta(true, true);
-    tmp->_blocks = this->_blocks;
-    tmp->set_labels(new_labels);
-    boost::intrusive_ptr<UniTensor_base> out(tmp);
-    return out;
+  void BlockFermionicUniTensor::twist_(const cytnx_int64 &idx) {
+    // apply fermion twist on bond with given index; this means that the signs of all blocks with
+    // negative parity for this index are swapped
+
+    // Check for invalid index
+    cytnx_error_msg(idx >= this->_labels.size() || idx < 0,
+                    "[ERROR][BlockFermionicUniTensor::twist_] index %d out of bounds [0, %d).\n",
+                    idx, this->_labels.size());
+    Bond bnd = this->_bonds[idx];
+
+    for (cytnx_int64 b = 0; b < this->_inner_to_outer_idx.size(); b++) {
+      // this->_inner_to_outer_idx[blockindex][bondindex] contains the quantum index for the given
+      // indices bnd.qnums()[quantum index] or bnd._impl->_qnums[quantum index] gives the quantum
+      // number for a given quantum index
+      // bnd.get_fermion_parity(qnum) contains the fermion parity
+      if (bnd.get_fermion_parity(bnd._impl->_qnums[this->_inner_to_outer_idx[b][idx]]))
+        this->_signflip[b] = !this->_signflip[b];
+    }
+  }
+  void BlockFermionicUniTensor::twist_(const std::string &label) {
+    std::vector<std::string>::iterator it;
+    it = std::find(this->_labels.begin(), this->_labels.end(), label);
+    cytnx_error_msg(
+      it == this->_labels.end(),
+      "[ERROR][BlockFermionicUniTensor][twist_] Label '%s' does not exist in UniTensor '%s'.\n",
+      label.c_str(), this->_name.c_str());
+    this->twist_(std::distance(this->_labels.begin(), it));
+  }
+
+  void BlockFermionicUniTensor::fermion_twists_() {
+    // apply fermion twists on all bra bonds (bond index >= rowrank), which are of type BD_KET
+    for (cytnx_int64 idx = this->_rowrank; idx < this->_bonds.size(); idx++) {
+      if (this->_bonds[idx]._impl->_type == BD_KET) {
+        this->twist_(idx);
+      }
+    }
   }
 
   boost::intrusive_ptr<UniTensor_base> BlockFermionicUniTensor::relabel(
-    //[21 Aug 2024] This is a copy from BlockUniTensor;
+    //[21 Aug 2024] This is a copy from BlockUniTensor; creates a BlockFermionicUniTensor
+    const std::vector<std::string> &new_labels) {
+    boost::intrusive_ptr<BlockFermionicUniTensor> tmp = this->clone_meta(true, true);
+    tmp->_blocks = this->_blocks;
+    tmp->set_labels(new_labels);
+    return tmp;
+  }
+
+  boost::intrusive_ptr<UniTensor_base> BlockFermionicUniTensor::relabel(
+    //[21 Aug 2024] This is a copy from BlockUniTensor; creates a BlockFermionicUniTensor
     const std::vector<std::string> &old_labels, const std::vector<std::string> &new_labels) {
-    BlockFermionicUniTensor *tmp = this->clone_meta(true, true);
+    boost::intrusive_ptr<BlockFermionicUniTensor> tmp = this->clone_meta(true, true);
     tmp->_blocks = this->_blocks;
     tmp->relabel_(old_labels, new_labels);
-    boost::intrusive_ptr<UniTensor_base> out(tmp);
-    return out;
+    return tmp;
   }
 
   boost::intrusive_ptr<UniTensor_base> BlockFermionicUniTensor::relabels(
-    //[21 Aug 2024] This is a copy from BlockUniTensor;
-    const std::vector<string> &new_labels) {
-    BlockFermionicUniTensor *tmp = this->clone_meta(true, true);
+    //[21 Aug 2024] This is a copy from BlockUniTensor; creates a BlockFermionicUniTensor
+    const std::vector<std::string> &new_labels) {
+    boost::intrusive_ptr<BlockFermionicUniTensor> tmp = this->clone_meta(true, true);
     tmp->_blocks = this->_blocks;
     tmp->set_labels(new_labels);
-    boost::intrusive_ptr<UniTensor_base> out(tmp);
-    return out;
+    return tmp;
   }
 
   boost::intrusive_ptr<UniTensor_base> BlockFermionicUniTensor::relabels(
-    //[21 Aug 2024] This is a copy from BlockUniTensor;
+    //[21 Aug 2024] This is a copy from BlockUniTensor; creates a BlockFermionicUniTensor
     const std::vector<std::string> &old_labels, const std::vector<std::string> &new_labels) {
-    BlockFermionicUniTensor *tmp = this->clone_meta(true, true);
+    boost::intrusive_ptr<BlockFermionicUniTensor> tmp = this->clone_meta(true, true);
     tmp->_blocks = this->_blocks;
     tmp->relabels_(old_labels, new_labels);
-    boost::intrusive_ptr<UniTensor_base> out(tmp);
-    return out;
+    return tmp;
   }
 
-  boost::intrusive_ptr<UniTensor_base> BlockFermionicUniTensor::relabel(const cytnx_int64 &inx,
-                                                                        const string &new_label) {
-    //[21 Aug 2024] This is a copy from BlockUniTensor;
-    BlockFermionicUniTensor *tmp = this->clone_meta(true, true);
+  boost::intrusive_ptr<UniTensor_base> BlockFermionicUniTensor::relabel(
+    const cytnx_int64 &inx, const std::string &new_label) {
+    //[21 Aug 2024] This is a copy from BlockUniTensor; creates a BlockFermionicUniTensor
+    boost::intrusive_ptr<BlockFermionicUniTensor> tmp = this->clone_meta(true, true);
     tmp->_blocks = this->_blocks;
-    tmp->set_label(inx, new_label);
-    boost::intrusive_ptr<UniTensor_base> out(tmp);
-    return out;
+    tmp->set_label_(inx, new_label);
+    return tmp;
   }
 
-  boost::intrusive_ptr<UniTensor_base> BlockFermionicUniTensor::relabel(const string &inx,
-                                                                        const string &new_label) {
-    //[21 Aug 2024] This is a copy from BlockUniTensor;
-    BlockFermionicUniTensor *tmp = this->clone_meta(true, true);
+  boost::intrusive_ptr<UniTensor_base> BlockFermionicUniTensor::relabel(
+    const std::string &inx, const std::string &new_label) {
+    //[21 Aug 2024] This is a copy from BlockUniTensor; creates a BlockFermionicUniTensor
+    boost::intrusive_ptr<BlockFermionicUniTensor> tmp = this->clone_meta(true, true);
     tmp->_blocks = this->_blocks;
-    tmp->set_label(inx, new_label);
-    boost::intrusive_ptr<UniTensor_base> out(tmp);
-    return out;
+    tmp->set_label_(inx, new_label);
+    return tmp;
+  }
+
+  boost::intrusive_ptr<UniTensor_base> BlockFermionicUniTensor::to_dense() {
+    if (!(this->_is_diag)) {
+      boost::intrusive_ptr<UniTensor_base> out(this);
+      return out;
+    }
+    boost::intrusive_ptr<BlockFermionicUniTensor> tmp = this->clone_meta(true, true);
+    tmp->_blocks.resize(this->_blocks.size());
+    for (std::size_t i = 0; i < tmp->_blocks.size(); i++)
+      tmp->_blocks[i] = cytnx::linalg::Diag(this->_blocks[i]);
+    tmp->_is_diag = false;
+    return tmp;
+  }
+  void BlockFermionicUniTensor::to_dense_() {
+    if (this->_is_diag) {
+      for (auto &blk : this->_blocks) blk = cytnx::linalg::Diag(blk);
+      this->_is_diag = false;
+    }
   }
 
   boost::intrusive_ptr<UniTensor_base> BlockFermionicUniTensor::contract(
@@ -1346,92 +1311,89 @@ namespace cytnx {
     // permutations, and from BD_KET indices on the lhs are taken into account
 
     // checking type
-    cytnx_error_msg(rhs->uten_type() != UTenType.BlockFermionic,
-                    "[ERROR][BlockFermionicUniTensors] Cannot contract BlockFermionicUniTensor "
-                    "with other type of UniTensor%s",
-                    "\n");
+    cytnx_error_msg(
+      rhs->uten_type() != UTenType.BlockFermionic,
+      "[ERROR][BlockFermionicUniTensors][contract] Cannot contract BlockFermionicUniTensor "
+      "with other type of UniTensor.%s",
+      "\n");
 
     // checking symmetry:
-    cytnx_error_msg(this->syms() != rhs->syms(),
-                    "[ERROR][BlockFermionicUniTensors] Two BlockFermionicUniTensors have different "
-                    "symmetry types and cannot be contracted.%s",
-                    "\n");
+    cytnx_error_msg(
+      this->syms() != rhs->syms(),
+      "[ERROR][BlockFermionicUniTensors][contract] Two BlockFermionicUniTensors have different "
+      "symmetry types and cannot be contracted.%s",
+      "\n");
 
     // get common labels:
-    std::vector<string> comm_labels;
+    std::vector<std::string> comm_labels;
     std::vector<cytnx_uint64> comm_idx1, comm_idx2;
     vec_intersect_(comm_labels, this->labels(), rhs->labels(), comm_idx1, comm_idx2);
 
-    if (comm_idx1.size() == 0) {
+    if (comm_idx1.empty()) {
       // output instance;
       BlockFermionicUniTensor *tmp = new BlockFermionicUniTensor();
-      BlockFermionicUniTensor *Rtn = (BlockFermionicUniTensor *)rhs.get();
-      std::vector<string> out_labels;
+      auto *rtn = static_cast<BlockFermionicUniTensor *>(rhs.get());
+      std::vector<std::string> out_labels;
       std::vector<Bond> out_bonds;
-      cytnx_int64 out_rowrank;
 
       // no-common label:
-      vec_concatenate_(out_labels, this->labels(), rhs->labels());
-      for (cytnx_uint64 i = 0; i < this->_bonds.size(); i++)
-        out_bonds.push_back(this->_bonds[i].clone());
-      for (cytnx_uint64 i = 0; i < rhs->_bonds.size(); i++)
-        out_bonds.push_back(rhs->_bonds[i].clone());
+      out_bonds.reserve(this->_bonds.size() + rhs->_bonds.size());
+      for (const auto &bond : this->_bonds) out_bonds.push_back(bond.clone());
+      for (const auto &bond : rhs->_bonds) out_bonds.push_back(bond.clone());
 
-      out_rowrank = this->rowrank() + rhs->rowrank();
+      const cytnx_int64 out_rowrank = this->rowrank() + rhs->rowrank();
       vec_concatenate_(out_labels, this->_labels, rhs->_labels);
 
-      // cout << out_bonds;
+      if (out_bonds.empty()) tmp->syms_cache = vec_clone(this->syms());
       tmp->Init(out_bonds, out_labels, out_rowrank, this->dtype(), this->device(), false);
 
       // tmp->_name = this->_name + "+" + rhs->_name;
 
       // check each valid block:
-      std::vector<cytnx_uint64> Lidx(this->_bonds.size());  // buffer
-      std::vector<cytnx_uint64> Ridx(rhs->_bonds.size());  // buffer
-      std::vector<bool> signfliprhs = rhs->signflip();
+      const std::vector<bool> signflip_rhs = rhs->signflip();
+      const auto lhs_rank = this->_bonds.size();
+      const auto rhs_rank = rhs->_bonds.size();
+      std::vector<cytnx_uint64> lidx(lhs_rank);
+      std::vector<cytnx_uint64> ridx(rhs_rank);
       for (cytnx_int32 b = 0; b < tmp->_blocks.size(); b++) {
-        memcpy(&Lidx[0], &tmp->_inner_to_outer_idx[b][0],
-               sizeof(cytnx_uint64) * this->_bonds.size());
-        memcpy(&Ridx[0], &tmp->_inner_to_outer_idx[b][this->_bonds.size()],
-               sizeof(cytnx_uint64) * rhs->_bonds.size());
+        const auto &outer_idx = tmp->_inner_to_outer_idx[b];
+        std::copy_n(outer_idx.begin(), lhs_rank, lidx.begin());
+        std::copy_n(outer_idx.begin() + lhs_rank, rhs_rank, ridx.begin());
 
-        auto IDL = vec_argwhere(this->_inner_to_outer_idx, Lidx);
-        auto IDR = vec_argwhere(Rtn->_inner_to_outer_idx, Ridx);
+        auto idl = vec_argwhere(this->_inner_to_outer_idx, lidx);
+        auto idr = vec_argwhere(rtn->_inner_to_outer_idx, ridx);
 
-        /*
-        cout << b << endl;
-        //vec_print_simple(std::cout,tmp->_inner_to_outer_idx[b]);
-        //vec_print_simple(std::cout,Lidx);
-        //vec_print_simple(std::cout,Ridx);
-        vec_print_simple(std::cout,IDL);
-        vec_print_simple(std::cout,IDR);
-        */
         if (User_debug) {
-          if (IDL.size() == IDR.size()) {
-            cytnx_error_msg(
-              IDL.size() > 1,
-              "[ERROR][BlockFermionicUniTensor] IDL has more than two ambiguous location!%s", "\n");
-            cytnx_error_msg(
-              IDR.size() > 1,
-              "[ERROR][BlockFermionicUniTensor] IDL has more than two ambiguous location!%s", "\n");
-
-          } else {
-            cytnx_error_msg(true, "[ERROR] duplication, something wrong!%s", "\n");
-          }
-        }
-        if (IDL.size()) {
-          auto tmpR = Rtn->is_diag() ? linalg::Diag(Rtn->_blocks[IDR[0]]) : Rtn->_blocks[IDR[0]];
-          auto tmpL = this->is_diag() ? linalg::Diag(this->_blocks[IDL[0]]) : this->_blocks[IDL[0]];
-          std::vector<cytnx_uint64> shape_L =
-            vec_concatenate(tmpL.shape(), std::vector<cytnx_uint64>(tmpR.shape().size(), 1));
-
-          tmpL = tmpL.reshape(shape_L);
-          auto Ott = linalg::Kron(tmpL, tmpR, false, true);
-          // checking:
-          cytnx_error_msg(Ott.shape() != tmp->_blocks[b].shape(), "[ERROR] mismatching shape!%s",
+          cytnx_error_msg(idl.size() > 1,
+                          "[ERROR][BlockFermionicUniTensors][contract] IDL has more than two "
+                          "ambiguous locations!%s",
                           "\n");
-          tmp->_blocks[b] = Ott;
-          tmp->_signflip[b] = (this->_signflip[b] == signfliprhs[b]) ? EVEN : ODD;
+          cytnx_error_msg(idr.size() > 1,
+                          "[ERROR][BlockFermionicUniTensors][contract] IDR has more than two "
+                          "ambiguous locations!%s",
+                          "\n");
+          cytnx_error_msg(idl.empty(),
+                          "[ERROR][BlockFermionicUniTensors][contract] IDL not found!%s", "\n");
+          cytnx_error_msg(idr.empty(),
+                          "[ERROR][BlockFermionicUniTensors][contract] IDR not found!%s", "\n");
+        }
+        if (!idl.empty()) {
+          auto rhs_block =
+            rtn->is_diag() ? linalg::Diag(rtn->_blocks[idr[0]]) : rtn->_blocks[idr[0]];
+          auto lhs_block =
+            this->is_diag() ? linalg::Diag(this->_blocks[idl[0]]) : this->_blocks[idl[0]];
+          std::vector<cytnx_uint64> lhs_shape = vec_concatenate(
+            lhs_block.shape(), std::vector<cytnx_uint64>(rhs_block.shape().size(), 1));
+
+          lhs_block = lhs_block.reshape(lhs_shape);
+          auto out_block = linalg::Kron(lhs_block, rhs_block, false, true);
+          // checking:
+          cytnx_error_msg(out_block.shape() != tmp->_blocks[b].shape(),
+                          "[ERROR][BlockFermionicUniTensors][contract] Mismatching shape!%s", "\n");
+          tmp->_blocks[b] = out_block;
+          const bool lhs_signflip = this->_signflip[b];
+          const bool rhs_signflip = signflip_rhs[b];
+          tmp->_signflip[b] = (lhs_signflip == rhs_signflip) ? EVEN : ODD;
         }
       }
 
@@ -1444,15 +1406,19 @@ namespace cytnx {
       for (int i = 0; i < comm_labels.size(); i++) {
         if (User_debug) {
           cytnx_error_msg(this->_bonds[comm_idx1[i]].qnums() != rhs->_bonds[comm_idx2[i]].qnums(),
-                          "[ERROR] contract bond @ label %s have qnum mismatch.\n",
+                          "[ERROR][BlockFermionicUniTensors][contract] Contracted bond with label "
+                          "'%s' has a qnum mismatch.\n",
                           comm_labels[i].c_str());
           cytnx_error_msg(this->_bonds[comm_idx1[i]].getDegeneracies() !=
                             rhs->_bonds[comm_idx2[i]].getDegeneracies(),
-                          "[ERROR] contract bond @ label %s have degeneracies mismatch.\n",
+                          "[ERROR][BlockFermionicUniTensors][contract] Contracted bond with label "
+                          "'%s' has a degeneracies mismatch.\n",
                           comm_labels[i].c_str());
         }
         cytnx_error_msg(this->_bonds[comm_idx1[i]].type() + rhs->_bonds[comm_idx2[i]].type(),
-                        "[ERROR] BRA can only contract with KET. invalid @ label: %s\n",
+                        "[ERROR][BlockFermionicUniTensors][contract] A bond with type BRA can only "
+                        "be contracted with type KET. "
+                        "Invalid contraction for label '%s'.\n",
                         comm_labels[i].c_str());
       }
 
@@ -1471,16 +1437,16 @@ namespace cytnx {
         // All the legs are contracted, the return will be a scalar
 
         // output instance;
-        DenseUniTensor *tmp = new DenseUniTensor();
+        BlockFermionicUniTensor *tmp = new BlockFermionicUniTensor();
+        const unsigned int common_dtype = Type.type_promote(this->dtype(), rhs->dtype());
+        tmp->syms_cache = vec_clone(this->syms());
+        tmp->Init(std::vector<Bond>{}, std::vector<std::string>{}, 0, common_dtype, this->device(),
+                  false);
 
         // sign flip for this tensor is computed explictly, then a permutation without signflip is
         // performed; sign flip of rhs is accounted for in usual permutation
-        // std::cout << "[DEBUG] Contract; signs of lhs before lhssigns: " << this->_signflip
-        // << std::endl;
         std::vector<bool> signfliplhs =
           this->_lhssigns_(_shadow_comm_idx1_reversed, comm_idx1.size());
-        // std::cout << "[DEBUG] Contract; signs of lhs after  lhssigns: " << this->_signflip
-        //           << std::endl;
 
         boost::intrusive_ptr<UniTensor_base> Lperm = this->permute_nosignflip(_shadow_comm_idx1);
         boost::intrusive_ptr<UniTensor_base> Rperm = rhs->permute(_shadow_comm_idx2);
@@ -1491,32 +1457,21 @@ namespace cytnx {
         // pair the block and contract using vectordot!
         //  naive way!
         std::vector<bool> signfliprhs = Rperm_raw->_signflip;
-        // cout << "Lsigns = " << Lsigns << "; Rsigns = " << Rsigns << endl;
         for (unsigned int b = 0; b < Lperm_raw->_blocks.size(); b++) {
           for (unsigned int a = 0; a < Rperm_raw->_blocks.size(); a++) {
             if (Lperm_raw->_inner_to_outer_idx[b] == Rperm_raw->_inner_to_outer_idx[a]) {
               if (signfliplhs[b] != signfliprhs[a]) {  // sign flip
-                if (tmp->_block.dtype() == Type.Void)
-                  tmp->_block = -linalg::Vectordot(Lperm_raw->_blocks[b].flatten(),
-                                                   Rperm_raw->_blocks[a].flatten());
-                else
-                  tmp->_block -= linalg::Vectordot(Lperm_raw->_blocks[b].flatten(),
-                                                   Rperm_raw->_blocks[a].flatten());
+                tmp->_blocks[0] -= linalg::Vectordot(Lperm_raw->_blocks[b].flatten(),
+                                                     Rperm_raw->_blocks[a].flatten())
+                                     .astype(common_dtype);
               } else {  // no sign flip
-                if (tmp->_block.dtype() == Type.Void)
-                  tmp->_block = linalg::Vectordot(Lperm_raw->_blocks[b].flatten(),
-                                                  Rperm_raw->_blocks[a].flatten());
-                else
-                  tmp->_block += linalg::Vectordot(Lperm_raw->_blocks[b].flatten(),
-                                                   Rperm_raw->_blocks[a].flatten());
+                tmp->_blocks[0] += linalg::Vectordot(Lperm_raw->_blocks[b].flatten(),
+                                                     Rperm_raw->_blocks[a].flatten())
+                                     .astype(common_dtype);
               }
-              // std::cout << "b=" << b << "; a=" << a << "; sum=" << tmp->_block.at({0}) << endl;
             }
           }
         }
-
-        tmp->_rowrank = 0;
-        tmp->_is_tag = false;
         /*
         if(mv_elem_self){
             // calculate reverse mapper:
@@ -1551,7 +1506,8 @@ namespace cytnx {
       } else {
         BlockFermionicUniTensor *tmp = new BlockFermionicUniTensor();
         BlockFermionicUniTensor *Rtn = (BlockFermionicUniTensor *)rhs.get();
-        std::vector<string> out_labels;
+        const unsigned int common_dtype = Type.type_promote(this->dtype(), rhs->dtype());
+        std::vector<std::string> out_labels;
         std::vector<Bond> out_bonds;
         cytnx_int64 out_rowrank;
 
@@ -1569,20 +1525,21 @@ namespace cytnx {
         for (cytnx_uint64 i = 0; i < comm_idx2.size(); i++)
           if (comm_idx2[i] < rhs->_rowrank) out_rowrank--;
 
-  #ifdef UNI_MKL
-        // Initialize!!
-        if (true or
-            (this->dtype() != Type.Double and this->dtype() != Type.ComplexDouble) and
-              (this->dtype() != Type.Float and this->dtype() != Type.ComplexFloat) or
-            this->is_diag() or Rtn->is_diag()) {
-          tmp->Init(out_bonds, out_labels, out_rowrank, this->dtype(), this->device(), false,
-                    false);
-        } else {
-          tmp->Init(out_bonds, out_labels, out_rowrank, this->dtype(), this->device(), false, true);
-        }
-  #else
-        tmp->Init(out_bonds, out_labels, out_rowrank, this->dtype(), this->device(), false, false);
-  #endif
+        // #ifdef UNI_MKL
+        //       // Initialize!!
+        //       if (true or
+        //           (this->dtype() != Type.Double and this->dtype() != Type.ComplexDouble) and
+        //             (this->dtype() != Type.Float and this->dtype() != Type.ComplexFloat) or
+        //           this->is_diag() or Rtn->is_diag()) {
+        //         tmp->Init(out_bonds, out_labels, out_rowrank, common_dtype, this->device(),
+        //         false, false);
+        //       } else {
+        //         tmp->Init(out_bonds, out_labels, out_rowrank, common_dtype, this->device(),
+        //         false, true);
+        //       }
+        // #else
+        tmp->Init(out_bonds, out_labels, out_rowrank, common_dtype, this->device(), false, false);
+        // #endif
 
         // now, build the itoi table:
         std::vector<std::vector<cytnx_uint64>> itoiL_common(this->_blocks.size()),
@@ -1608,36 +1565,27 @@ namespace cytnx {
 
         std::vector<cytnx_uint64> Lgbuffer;
         std::vector<cytnx_uint64> itoiR_idx;
-        std::vector<cytnx_uint64> oldshapeL;
-        std::vector<std::vector<cytnx_uint64>> oldshapeR(Rtn->_blocks.size(),
-                                                         std::vector<cytnx_uint64>());
+        // The operands' blocks may be shared with other UniTensors (#724), so they must not
+        // be permute_()/reshape_()'d in place. Matrix views are built with the non-mutating
+        // permute()/reshape() instead; right-block views are cached here since the same
+        // right block can pair with several left blocks.
+        std::vector<Tensor> Rmat(Rtn->_blocks.size());
+        std::vector<bool> Rmat_ready(Rtn->_blocks.size(), false);
         std::vector<std::vector<cytnx_uint64>> oldshapeC;
         std::vector<bool> reshaped(tmp->_blocks.size(), false);
         for (cytnx_int64 a = 0; a < tmp->_blocks.size(); a++) {
           oldshapeC.push_back(tmp->_blocks[a].shape());
         }
-        std::vector<cytnx_uint64> mapperL, mapperL_reversed, inv_mapperL(this->rank());
-        std::vector<cytnx_uint64> mapperR, inv_mapperR(rhs->rank());
+        std::vector<cytnx_uint64> mapperL, mapperL_reversed;
+        std::vector<cytnx_uint64> mapperR;
         vec_concatenate_(mapperL, non_comm_idx1, comm_idx1);
         std::reverse(comm_idx1.begin(), comm_idx1.end());
         vec_concatenate_(mapperL_reversed, non_comm_idx1, comm_idx1);
         vec_concatenate_(mapperR, comm_idx2, non_comm_idx2);
-        for (int aa = 0; aa < mapperL.size(); aa++) {
-          inv_mapperL[mapperL[aa]] = aa;
-        }
-        for (int aa = 0; aa < mapperR.size(); aa++) {
-          inv_mapperR[mapperR[aa]] = aa;
-        }
 
         // fermion signs
-        // std::cout << "[DEBUG] Contract; signs of lhs before lhssigns: " << this->_signflip
-        //           << std::endl;
         std::vector<bool> signfliplhs = this->_lhssigns_(mapperL_reversed, comm_idx1.size());
-        // std::cout << "[DEBUG] Contract; signs of lhs after  lhssigns: " << signfliplhs <<
-        // std::endl;
         std::vector<bool> signfliprhs = Rtn->_swapsigns_(mapperR);
-
-        // cout << "signfliplhs = " << signfliplhs << "; signfliprhs = " << signfliprhs << endl;
 
         if (this->is_diag() != Rtn->is_diag()) {
           for (cytnx_int64 a = 0; a < this->_blocks.size(); a++) {
@@ -1665,17 +1613,6 @@ namespace cytnx {
             }
           }
         } else {
-          std::vector<char> transs(Rtn->_blocks.size(), 'N');
-          std::vector<blas_int> ms(Rtn->_blocks.size(), 0), ns(Rtn->_blocks.size(), 0),
-            ks(Rtn->_blocks.size(), 0);
-          std::vector<void *> LMems(Rtn->_blocks.size(), 0), RMems(Rtn->_blocks.size(), 0),
-            CMems(Rtn->_blocks.size(), 0);
-          std::vector<blas_int> group_size(Rtn->_blocks.size(), 1);
-          std::vector<Scalar> alphas(Rtn->_blocks.size(), 1.0);
-          std::vector<Scalar> betas(Rtn->_blocks.size(), 0.0);
-
-          BlockFermionicUniTensor *tmp_Rtn = Rtn;
-
           // check if all sub-tensor are same dtype and device
           if (User_debug) {
             bool all_sub_tensor_same_dtype = true;
@@ -1686,12 +1623,14 @@ namespace cytnx {
               if (this->_blocks[a].device() != this->_blocks[0].device())
                 all_sub_tensor_same_device = false;
             }
-            cytnx_error_msg(
-              all_sub_tensor_same_dtype,
-              "[ERROR] cannot perform contraction on sub-Tensors with different dtype.%s", "\n");
-            cytnx_error_msg(
-              all_sub_tensor_same_device,
-              "[ERROR] cannot perform contraction on sub-Tensors with different device.%s", "\n");
+            cytnx_error_msg(all_sub_tensor_same_dtype,
+                            "[ERROR][BlockFermionicUniTensors][contract] Cannot perform "
+                            "contraction on sub-Tensors with different dtype.%s",
+                            "\n");
+            cytnx_error_msg(all_sub_tensor_same_device,
+                            "[ERROR][BlockFermionicUniTensors][contract] Cannot perform "
+                            "contraction on sub-Tensors on different device.%s",
+                            "\n");
             all_sub_tensor_same_dtype = true;
             all_sub_tensor_same_device = true;
             for (cytnx_int64 a = 0; a < Rtn->_blocks.size(); a++) {
@@ -1700,127 +1639,124 @@ namespace cytnx {
               if (Rtn->_blocks[a].device() != Rtn->_blocks[0].device())
                 all_sub_tensor_same_device = false;
             }
-            cytnx_error_msg(
-              all_sub_tensor_same_dtype,
-              "[ERROR] cannot perform contraction on sub-Tensors with different dtype.%s", "\n");
-            cytnx_error_msg(
-              all_sub_tensor_same_device,
-              "[ERROR] cannot perform contraction on sub-Tensors with different device.%s", "\n");
+            cytnx_error_msg(all_sub_tensor_same_dtype,
+                            "[ERROR][BlockFermionicUniTensors][contract] Cannot perform "
+                            "contraction on sub-Tensors with different dtype.%s",
+                            "\n");
+            cytnx_error_msg(all_sub_tensor_same_device,
+                            "[ERROR][BlockFermionicUniTensors][contract] Cannot perform "
+                            "contraction on sub-Tensors on different device.%s",
+                            "\n");
           }
-  #ifdef UNI_MKL
-          // If the dtype of this and Rtn are different, we need to cast to the common dtype
-          if (this->dtype() != Rtn->dtype()) {
-            BlockFermionicUniTensor *tmpp = Rtn->clone_meta(true, true);
-            tmpp->_blocks.resize(Rtn->_blocks.size());
-            for (cytnx_int64 blk = 0; blk < Rtn->_blocks.size(); blk++) {
-              tmpp->_blocks[blk] = Rtn->_blocks[blk].astype(this->dtype());
-            }
-            tmp_Rtn = tmpp;
-          }
-          // First select left block to do gemm
-          for (cytnx_int64 a = 0; a < this->_blocks.size(); a++) {
-            cytnx_int64 comm_dim = 1;
-            // get the indices of right blocks that *can* contract with this->_blocks[a]
-            itoiR_idx = mp[itoiL_common[a]];
-            for (cytnx_uint64 aa = 0; aa < comm_idx1.size(); aa++) {
-              comm_dim *= this->_blocks[a].shape()[comm_idx1[aa]];
-            }
-            // permute&reshape this->_blocks[a]
-            this->_blocks[a].permute_(mapperL);
-            oldshapeL = this->_blocks[a].shape();
-            this->_blocks[a].reshape_({-1, comm_dim});
-            // loop over all right blocks that can contract with this->_blocks[a]
-            for (cytnx_uint64 binx = 0; binx < itoiR_idx.size(); binx++) {
-              // get the index of the right block
-              cytnx_uint64 b = itoiR_idx[binx];
-              // permute&reshape Rtn->_blocks[b]
-              tmp_Rtn->_blocks[b].permute_(mapperR);
-              oldshapeR[b] = tmp_Rtn->_blocks[b].shape();
-              tmp_Rtn->_blocks[b].reshape_({comm_dim, -1});
-              // prepare to find the target block
-              Lgbuffer.resize(non_comm_idx1.size() + non_comm_idx2.size());
-              for (cytnx_uint64 cc = 0; cc < non_comm_idx1.size(); cc++) {
-                Lgbuffer[cc] = this->_inner_to_outer_idx[a][non_comm_idx1[cc]];
-              }
-              for (cytnx_uint64 cc = non_comm_idx1.size();
-                   cc < non_comm_idx1.size() + non_comm_idx2.size(); cc++) {
-                Lgbuffer[cc] =
-                  tmp_Rtn->_inner_to_outer_idx[b][non_comm_idx2[cc - non_comm_idx1.size()]];
-              }
-              // target block index
-              cytnx_int64 targ_b = mpC[Lgbuffer];
-              betas[binx] = 1.0;
-              // if the target block is not initialized, call to gemm with beta=0
-              if (!reshaped[targ_b]) {
-                tmp->_blocks[targ_b].reshape_({(cytnx_int64)this->_blocks[a].shape()[0],
-                                               (cytnx_int64)tmp_Rtn->_blocks[b].shape()[1]});
-                reshaped[targ_b] = true;
-                betas[binx] = 0.0;
-              }
-              // prepare to call gemm_batch
-              if (false and (tmp->dtype() <= 4 and this->dtype() <= 4 and tmp_Rtn->dtype() <= 4) and
-                  (tmp->dtype() != Type.Void and this->dtype() != Type.Void and
-                   tmp_Rtn->dtype() != Type.Void)) {
-                ms[binx] = this->_blocks[a].shape()[0];
-                ns[binx] = tmp_Rtn->_blocks[b].shape()[1];
-                ks[binx] = comm_dim;
-                LMems[binx] = this->_blocks[a].storage()._impl->data();
-                RMems[binx] = tmp_Rtn->_blocks[b].storage()._impl->data();
-                CMems[binx] = tmp->_blocks[targ_b].storage()._impl->data();
-              } else {
-                // fermionic signs included here
+#ifdef UNI_MKL
+          if (common_dtype > 4) {
+            // Integer dtype: Gemm_Batch only supports fp/complex (dtype <= 4); fall back to Matmul.
+            for (cytnx_int64 a = 0; a < this->_blocks.size(); a++) {
+              cytnx_int64 comm_dim = 1;
+              itoiR_idx = mp[itoiL_common[a]];
+              for (cytnx_uint64 aa = 0; aa < comm_idx1.size(); aa++)
+                comm_dim *= this->_blocks[a].shape()[comm_idx1[aa]];
+              // matrix view of this->_blocks[a]; non-mutating (the block may be shared, #724)
+              const Tensor Lmat = this->_blocks[a].permute(mapperL).reshape({-1, comm_dim});
+              for (cytnx_uint64 binx = 0; binx < itoiR_idx.size(); binx++) {
+                cytnx_uint64 b = itoiR_idx[binx];
+                if (!Rmat_ready[b]) {
+                  Rmat[b] = Rtn->_blocks[b].permute(mapperR).reshape({comm_dim, -1});
+                  Rmat_ready[b] = true;
+                }
+                Lgbuffer.resize(non_comm_idx1.size() + non_comm_idx2.size());
+                for (cytnx_uint64 cc = 0; cc < non_comm_idx1.size(); cc++)
+                  Lgbuffer[cc] = this->_inner_to_outer_idx[a][non_comm_idx1[cc]];
+                for (cytnx_uint64 cc = non_comm_idx1.size();
+                     cc < non_comm_idx1.size() + non_comm_idx2.size(); cc++)
+                  Lgbuffer[cc] =
+                    Rtn->_inner_to_outer_idx[b][non_comm_idx2[cc - non_comm_idx1.size()]];
+                cytnx_int64 targ_b = mpC[Lgbuffer];
+                // fermionic sign: negate when parities differ
                 if (signfliplhs[a] != signfliprhs[b]) {
-                  tmp->_blocks[targ_b] -= linalg::Matmul(this->_blocks[a], tmp_Rtn->_blocks[b])
-                                            .reshape(tmp->_blocks[targ_b].shape());
+                  tmp->_blocks[targ_b] -=
+                    linalg::Matmul(Lmat, Rmat[b]).reshape(tmp->_blocks[targ_b].shape());
                 } else {
-                  tmp->_blocks[targ_b] += linalg::Matmul(this->_blocks[a], tmp_Rtn->_blocks[b])
-                                            .reshape(tmp->_blocks[targ_b].shape());
+                  tmp->_blocks[targ_b] +=
+                    linalg::Matmul(Lmat, Rmat[b]).reshape(tmp->_blocks[targ_b].shape());
                 }
               }
             }
-            // mkl_set_interface_layer(MKL_INTERFACE_ILP64);
+          } else {
+            // fp/complex: use Gemm_Batch
+            // (right blocks whose dtype differs from the common dtype are cast lazily when
+            // their matrix view is built below)
+            // First select left block to do gemm
+            for (cytnx_int64 a = 0; a < this->_blocks.size(); a++) {
+              cytnx_int64 comm_dim = 1;
+              // get the indices of right blocks that *can* contract with this->_blocks[a]
+              itoiR_idx = mp[itoiL_common[a]];
+              for (cytnx_uint64 aa = 0; aa < comm_idx1.size(); aa++) {
+                comm_dim *= this->_blocks[a].shape()[comm_idx1[aa]];
+              }
+              // matrix view of this->_blocks[a]; non-mutating (the block may be shared, #724)
+              const Tensor Lmat = this->_blocks[a].permute(mapperL).reshape({-1, comm_dim});
+              // Collect block pairs for this left block then call Gemm_Batch once.
+              // Fermionic sign flips are encoded in alpha (+1 or -1 per group).
+              std::vector<Tensor> batch_a, batch_b, batch_c;
+              std::vector<Scalar> batch_alpha, batch_beta;
+              std::vector<cytnx_int64> batch_targ_b;
 
-            blas_int group_count = itoiR_idx.size();
-            if (false and (tmp->dtype() <= 4 and this->dtype() <= 4 and tmp_Rtn->dtype() <= 4) and
-                (tmp->dtype() != Type.Void and this->dtype() != Type.Void and
-                 tmp_Rtn->dtype() != Type.Void)) {
-              group_size.resize(group_count, 1);
-              // TODOfermions: alphas need to include sign factors!
-              cytnx_error_msg(true,
-                              "[ERROR] Fermionic sign flips not implemented yet in Gemm_Batch "
-                              "contracition. One needs to change the signs of the alphas.%s",
-                              "\n")
-                linalg::__Gemm_Batch(transs, transs, ms, ns, ks, alphas,
-                                     (const void **)LMems.data(), (const void **)RMems.data(),
-                                     betas, (void **)CMems.data(), group_count, group_size,
-                                     this->dtype(), tmp->device());
+              // loop over all right blocks that can contract with this->_blocks[a]
+              for (cytnx_uint64 binx = 0; binx < itoiR_idx.size(); binx++) {
+                // get the index of the right block
+                cytnx_uint64 b = itoiR_idx[binx];
+                if (!Rmat_ready[b]) {
+                  Rmat[b] =
+                    Rtn->_blocks[b].astype(common_dtype).permute(mapperR).reshape({comm_dim, -1});
+                  Rmat_ready[b] = true;
+                }
+                // prepare to find the target block
+                Lgbuffer.resize(non_comm_idx1.size() + non_comm_idx2.size());
+                for (cytnx_uint64 cc = 0; cc < non_comm_idx1.size(); cc++) {
+                  Lgbuffer[cc] = this->_inner_to_outer_idx[a][non_comm_idx1[cc]];
+                }
+                for (cytnx_uint64 cc = non_comm_idx1.size();
+                     cc < non_comm_idx1.size() + non_comm_idx2.size(); cc++) {
+                  Lgbuffer[cc] =
+                    Rtn->_inner_to_outer_idx[b][non_comm_idx2[cc - non_comm_idx1.size()]];
+                }
+                // target block index
+                cytnx_int64 targ_b = mpC[Lgbuffer];
+                double beta = 1.0;
+                if (!reshaped[targ_b]) {
+                  tmp->_blocks[targ_b].reshape_(
+                    {(cytnx_int64)Lmat.shape()[0], (cytnx_int64)Rmat[b].shape()[1]});
+                  reshaped[targ_b] = true;
+                  beta = 0.0;
+                }
+                // fermionic sign goes into alpha (+1 or -1 per group)
+                double alpha = (signfliplhs[a] != signfliprhs[b]) ? -1.0 : 1.0;
+                batch_a.push_back(Lmat);
+                batch_b.push_back(Rmat[b]);
+                batch_c.push_back(tmp->_blocks[targ_b]);
+                batch_alpha.push_back(Scalar(alpha).astype(Lmat.dtype()));
+                batch_beta.push_back(Scalar(beta).astype(Lmat.dtype()));
+                batch_targ_b.push_back(targ_b);
+              }
+              if (!batch_a.empty()) {
+                std::vector<cytnx_int64> group_sizes(batch_a.size(), 1);
+                linalg::Gemm_Batch(batch_alpha, batch_a, batch_b, batch_beta, batch_c, group_sizes);
+                for (std::size_t i = 0; i < batch_c.size(); i++)
+                  tmp->_blocks[batch_targ_b[i]] = batch_c[i];
+              }
             }
-            // restore the shape&permutation of this->_blocks[a]
-            for (cytnx_uint64 binx = 0; binx < itoiR_idx.size(); binx++) {
-              cytnx_uint64 b = itoiR_idx[binx];
-
-              tmp_Rtn->_blocks[b].reshape_(oldshapeR[b]);
-              tmp_Rtn->_blocks[b].permute_(inv_mapperR);
+            // restore the shape of tmp->_blocks (tmp is freshly built above and not shared)
+            for (cytnx_int64 a = 0; a < tmp->_blocks.size(); a++) {
+              tmp->_blocks[a].reshape_(oldshapeC[a]);
+              if (!reshaped[a]) {
+                // if targ_block is not result of any block contraction, set to zeros
+                tmp->_blocks[a].storage().set_zeros();
+              }
             }
-
-            this->_blocks[a].reshape_(oldshapeL);
-            this->_blocks[a].permute_(inv_mapperL);
-          }
-          // restore the shape of tmp->_blocks
-          for (cytnx_int64 a = 0; a < tmp->_blocks.size(); a++) {
-            tmp->_blocks[a].reshape_(oldshapeC[a]);
-            if (!reshaped[a]) {
-              // if targ_block is not result of any block contraction, set to zeros
-              tmp->_blocks[a].storage().set_zeros();
-            }
-          }
-
-          // if Rtn dtype is casted, delete the tmp_Rtn
-          if (this->dtype() != Rtn->dtype()) {
-            delete tmp_Rtn;
-          }
+          }  // end else (common_dtype <= 4)
         }
-  #else
+#else
           // First select left block to do gemm
           for (cytnx_int64 a = 0; a < this->_blocks.size(); a++) {
             cytnx_int64 comm_dim = 1;
@@ -1829,18 +1765,16 @@ namespace cytnx {
             for (cytnx_uint64 aa = 0; aa < comm_idx1.size(); aa++) {
               comm_dim *= this->_blocks[a].shape()[comm_idx1[aa]];
             }
-            // permute&reshape this->_blocks[a]
-            this->_blocks[a].permute_(mapperL);
-            oldshapeL = this->_blocks[a].shape();
-            this->_blocks[a].reshape_({-1, comm_dim});
+            // matrix view of this->_blocks[a]; non-mutating (the block may be shared, #724)
+            const Tensor Lmat = this->_blocks[a].permute(mapperL).reshape({-1, comm_dim});
             // loop over all right blocks that can contract with this->_blocks[a]
             for (cytnx_uint64 binx = 0; binx < itoiR_idx.size(); binx++) {
               // get the index of the right block
               cytnx_uint64 b = itoiR_idx[binx];
-              // permute&reshape Rtn->_blocks[b]
-              Rtn->_blocks[b].permute_(mapperR);
-              oldshapeR[b] = Rtn->_blocks[b].shape();
-              Rtn->_blocks[b].reshape_({comm_dim, -1});
+              if (!Rmat_ready[b]) {
+                Rmat[b] = Rtn->_blocks[b].permute(mapperR).reshape({comm_dim, -1});
+                Rmat_ready[b] = true;
+              }
               // prepare to find the target block
               Lgbuffer.resize(non_comm_idx1.size() + non_comm_idx2.size());
               for (cytnx_uint64 cc = 0; cc < non_comm_idx1.size(); cc++) {
@@ -1855,23 +1789,13 @@ namespace cytnx {
               cytnx_int64 targ_b = mpC[Lgbuffer];
               // fermionic signs included here
               if (signfliplhs[a] != signfliprhs[b]) {
-                tmp->_blocks[targ_b] -= linalg::Matmul(this->_blocks[a], Rtn->_blocks[b])
-                                          .reshape(tmp->_blocks[targ_b].shape());
+                tmp->_blocks[targ_b] -=
+                  linalg::Matmul(Lmat, Rmat[b]).reshape(tmp->_blocks[targ_b].shape());
               } else {
-                tmp->_blocks[targ_b] += linalg::Matmul(this->_blocks[a], Rtn->_blocks[b])
-                                          .reshape(tmp->_blocks[targ_b].shape());
+                tmp->_blocks[targ_b] +=
+                  linalg::Matmul(Lmat, Rmat[b]).reshape(tmp->_blocks[targ_b].shape());
               }
             }
-            // restore the shape&permutation of this->_blocks[a]
-            for (cytnx_uint64 binx = 0; binx < itoiR_idx.size(); binx++) {
-              cytnx_uint64 b = itoiR_idx[binx];
-
-              Rtn->_blocks[b].reshape_(oldshapeR[b]);
-              Rtn->_blocks[b].permute_(inv_mapperR);
-            }
-
-            this->_blocks[a].reshape_(oldshapeL);
-            this->_blocks[a].permute_(inv_mapperL);
           }
           // // restore the shape of tmp->_blocks
           // for(cytnx_int64 a=0;a<tmp->_blocks.size();a++){
@@ -1882,37 +1806,42 @@ namespace cytnx {
           //   }
           // }
         }
-  #endif
+#endif
 
         boost::intrusive_ptr<UniTensor_base> out(tmp);
         return out;
 
-      }  // does it contract all the bond?
+      }  // does it contract all the bonds?
 
-      cytnx_error_msg(true, "something wrong!%s", "\n");
+      cytnx_error_msg(
+        true, "[ERROR][BlockFermionicUniTensor][contract] Something is fatally wrong!%s", "\n");
 
-    }  // does it contract all the bond?
+    }  // does it contract all the bonds?
   };
 
   void BlockFermionicUniTensor::Transpose_() {
     //[21 Aug 2024] This is a copy from BlockUniTensor;
-    // modify tag
-    // The index order is reversed without any sign flips!
-    std::vector<cytnx_int64> idxorder(this->_bonds.size());
-    std::size_t idxnum = this->bonds().size() - 1;
-    for (int i = 0; i <= idxnum; i++) {
-      this->bonds()[i].redirect_();
-      // this->bonds()[i].qnums() = this->bonds()[i].calc_reverse_qnums();
-      idxorder[i] = idxnum - i;
-    }
-    this->permute_nosignflip_(idxorder);
+    // The bonds are redirected, and the order of the indices is reversed with a permutation WITHOUT
+    // signflips.
+
+    const int rank = this->rank();
+    // Bond is immutable (#1001): redirect() returns a new Bond, assign it back.
+    for (auto &bond : this->_bonds) bond = bond.redirect();
+    // Make reverse sequence [rank - 1, rank - 2, ..., 0].
+    auto idxorder_view = std::ranges::iota_view(0, rank) | std::views::reverse;
+    std::vector<cytnx_int64> idxorder(idxorder_view.begin(), idxorder_view.end());
+    this->permute_nosignflip_(idxorder, rank - this->_rowrank);
   };
 
   void BlockFermionicUniTensor::normalize_() {
     //[21 Aug 2024] This is a copy from BlockUniTensor;
-    Scalar out(0, this->dtype());
+    // See BlockUniTensor::normalize_() for why the accumulator is seeded with
+    // the dtype linalg::Norm() produces rather than this->dtype(): it keeps
+    // the whole accumulation in the real floating-point norm dtype.
+    Scalar out(0, Type_class::norm_result_dtype(this->dtype()));
     for (auto &block : this->_blocks) {
-      out += Scalar(linalg::Pow(linalg::Norm(block), 2).item());
+      double bn = double(linalg::norm(block));
+      out += Scalar(bn * bn);
     }
     out = sqrt(out);
     for (auto &block : this->_blocks) {
@@ -1983,8 +1912,6 @@ namespace cytnx {
       ida--;
     }
     this->permute_(perm);
-    // cout << "[DEBUG] ida=" << ida << "; idb=" << idb << "; permutation=" << perm << endl;
-    // this->print_diagram();
 
     // 1) remove the bond, labels:
     this->_bonds.erase(this->_bonds.begin() + idb);
@@ -1997,9 +1924,8 @@ namespace cytnx {
     std::vector<bool> new_signflips;
     vec2d<cytnx_uint64> new_itoi;
     if (this->_labels.size() == 0) {
-      // if there is no leg left, leaving only one block, and let API to handle the
-      // BlockFermionicUniTensor->DenseUniTensor!
-      new_blocks.push_back(zeros(1, this->dtype(), this->device()));
+      new_blocks.push_back(zeros({}, this->dtype(), this->device()));
+      new_itoi.push_back({});
       new_signflips.push_back(false);
       for (cytnx_int64 i = 0; i < this->_blocks.size(); i++) {
         if (this->_inner_to_outer_idx[i][ida] == this->_inner_to_outer_idx[i][idb]) {
@@ -2016,12 +1942,14 @@ namespace cytnx {
           }
         }
       }
+      this->_rowrank = 0;
+      this->_is_braket_form = false;
+      this->_is_diag = false;
 
     } else {
       std::map<std::vector<cytnx_uint64>, cytnx_uint64> tmap;
       std::map<std::vector<cytnx_uint64>, cytnx_uint64>::iterator itr;
       for (cytnx_int64 i = 0; i < this->_blocks.size(); i++) {
-        // std::cout << "blk: " << i << std::endl;
         if (this->_inner_to_outer_idx[i][ida] == this->_inner_to_outer_idx[i][idb]) {
           auto s = this->_inner_to_outer_idx[i];
           s.erase(s.begin() + idb);
@@ -2054,11 +1982,11 @@ namespace cytnx {
     //[21 Aug 2024] This is a copy from BlockUniTensor;
     Scalar t;
     if (this->_blocks.size()) {
-      t = linalg::Norm(this->_blocks[0]).item();
-      t *= t;
+      double n0 = double(linalg::norm(this->_blocks[0]));
+      t = Scalar(n0 * n0);
       for (int blk = 1; blk < this->_blocks.size(); blk++) {
-        Scalar tmp = linalg::Norm(this->_blocks[blk]).item();
-        t += tmp * tmp;
+        double nblk = double(linalg::norm(this->_blocks[blk]));
+        t += Scalar(nblk * nblk);
       }
 
     } else {
@@ -2066,9 +1994,9 @@ namespace cytnx {
     }
 
     t = sqrt(t);
-    Tensor R({1}, t.dtype());
+    Tensor R({}, t.dtype());
 
-    R(0) = t;
+    R.item() = t;
     return R;
   }
 
@@ -2076,7 +2004,16 @@ namespace cytnx {
   void BlockFermionicUniTensor::_fx_locate_elem(cytnx_int64 &bidx,
                                                 std::vector<cytnx_uint64> &loc_in_T,
                                                 const std::vector<cytnx_uint64> &locator) const {
-    //[21 Aug 2024] This is a copy from BlockUniTensor;
+    //[21 Aug 2024] This is a copy from BlockUniTensor; error message differs
+    if (this->rank() == 0) {
+      cytnx_error_msg(!locator.empty(),
+                      "[ERROR][BlockFermionicUniTensor][elem_exists] rank-0 scalar expects no "
+                      "locator indices.%s",
+                      "\n");
+      bidx = this->_blocks.empty() ? -1 : 0;
+      loc_in_T.clear();
+      return;
+    }
     // 1. check if out of range:
     cytnx_error_msg(locator.size() != this->_bonds.size(),
                     "[ERROR] len(locator) does not match the rank of tensor.%s", "\n");
@@ -2241,8 +2178,8 @@ namespace cytnx {
   const Scalar::Sproxy BlockFermionicUniTensor::at_for_sparse(
     const std::vector<cytnx_uint64> &locator) const {
     //[21 Aug 2024] This is a copy from BlockUniTensor;
-    // TODO: one might want to store the sign in Sproxy as well in the future (here and in other
-    // instances)
+    // TODOfermions: one might want to store the sign in Sproxy as well in the future (here and in
+    // other instances)
     cytnx_int64 bidx;
     std::vector<cytnx_uint64> loc_in_T;
     this->_fx_locate_elem(bidx, loc_in_T, locator);
@@ -2335,12 +2272,16 @@ namespace cytnx {
 
   void BlockFermionicUniTensor::_save_dispatch(std::fstream &f) const {
     //[21 Aug 2024] This is a copy from BlockUniTensor; saves signs as well
+    if (this->rank() == 0) save_symmetry_cache(f, this->syms_cache);
+
     cytnx_uint64 Nblocks = this->_blocks.size();
     f.write((char *)&Nblocks, sizeof(cytnx_uint64));
 
     // save inner_to_outer_idx:
     for (unsigned int b = 0; b < Nblocks; b++) {
-      f.write((char *)&this->_inner_to_outer_idx[b][0], sizeof(cytnx_uint64) * this->_bonds.size());
+      if (this->rank() != 0) {
+        f.write((char *)&this->_inner_to_outer_idx[b][0], sizeof(cytnx_uint64) * this->rank());
+      }
     }
 
     for (unsigned int b = 0; b < Nblocks; b++) {
@@ -2355,8 +2296,15 @@ namespace cytnx {
     }
   }
 
-  void BlockFermionicUniTensor::_load_dispatch(std::fstream &f) {
+  void BlockFermionicUniTensor::_load_dispatch(std::fstream &f, unsigned int version) {
     //[21 Aug 2024] This is a copy from BlockUniTensor; reads signs as well
+    if (this->_bonds.empty() && version > 0) {
+      this->syms_cache = load_symmetry_cache(f);
+    } else {
+      this->syms_cache =
+        this->_bonds.empty() ? std::vector<Symmetry>{} : vec_clone(this->_bonds[0].syms());
+    }
+
     cytnx_uint64 Nblocks;
     f.read((char *)&Nblocks, sizeof(cytnx_uint64));
 
@@ -2364,7 +2312,9 @@ namespace cytnx {
       Nblocks, std::vector<cytnx_uint64>(this->_bonds.size()));
     // read inner_to_outer_idx:
     for (unsigned int b = 0; b < Nblocks; b++) {
-      f.read((char *)&this->_inner_to_outer_idx[b][0], sizeof(cytnx_uint64) * this->_bonds.size());
+      if (this->rank() != 0) {
+        f.read((char *)&this->_inner_to_outer_idx[b][0], sizeof(cytnx_uint64) * this->rank());
+      }
     }
 
     this->_blocks.resize(Nblocks);
@@ -2386,7 +2336,7 @@ namespace cytnx {
     //[21 Aug 2024] This is a copy from BlockUniTensor; erases _signflip entries as well
     cytnx_error_msg(
       this->is_diag(),
-      "[ERROR][BlockFermionicUniTensor][truncate_] cannot use truncate_ when is_diag() = true.%s",
+      "[ERROR][BlockFermionicUniTensor][truncate_] Cannot use truncate_ when is_diag() = true.%s",
       "\n");
     cytnx_int64 bidx = bond_idx;
 
@@ -2399,7 +2349,7 @@ namespace cytnx {
 
     cytnx_error_msg(
       this->_bonds[bidx].qnums().size() == 1,
-      "[ERROR][BlockFermionicUniTensor][truncate_] cannot remove the only qnums on a given Bond!%s",
+      "[ERROR][BlockFermionicUniTensor][truncate_] Cannot remove the only qnums on a given Bond!%s",
       "\n");
 
     this->_bonds[bidx]._impl->_rm_qnum(q_index);
@@ -2420,8 +2370,10 @@ namespace cytnx {
     //[21 Aug 2024] This is a copy from BlockUniTensor; erases _signflip entries as well by calling
     // truncate_
     auto it = std::find(this->_labels.begin(), this->_labels.end(), bond_idx);
-    cytnx_error_msg(it == this->_labels.end(),
-                    "[ERROR] label [%s] does not exist in current UniTensor.\n", bond_idx.c_str());
+    cytnx_error_msg(
+      it == this->_labels.end(),
+      "[ERROR][BlockFermionicUniTensor][truncate_] label '%s' does not exist in UniTensor '%s'.\n",
+      bond_idx.c_str(), this->_name.c_str());
 
     cytnx_int64 idx = it - this->_labels.begin();
     this->truncate_(idx, q_index);
@@ -2429,7 +2381,7 @@ namespace cytnx {
 
   void BlockFermionicUniTensor::Mul_(const Scalar &rhs) {
     //[21 Aug 2024] This is a copy from BlockUniTensor;
-    // cytnx_error_msg(true,"[ERROR] cannot perform arithmetic on all tagged tensor, @spase
+    // cytnx_error_msg(true,"[ERROR] Cannot perform arithmetic on all tagged tensor, @spase
     // unitensor%s","\n");
     for (cytnx_int64 i = 0; i < this->_blocks.size(); i++) {
       this->_blocks[i] *= rhs;
@@ -2438,7 +2390,7 @@ namespace cytnx {
 
   void BlockFermionicUniTensor::Div_(const Scalar &rhs) {
     //[21 Aug 2024] This is a copy from BlockUniTensor;
-    // cytnx_error_msg(true,"[ERROR] cannot perform arithmetic on all tagged tensor, @spase
+    // cytnx_error_msg(true,"[ERROR] Cannot perform arithmetic on all tagged tensor, @spase
     // unitensor%s","\n");
     for (cytnx_int64 i = 0; i < this->_blocks.size(); i++) {
       this->_blocks[i] /= rhs;
@@ -2448,25 +2400,16 @@ namespace cytnx {
   void BlockFermionicUniTensor::Add_(const boost::intrusive_ptr<UniTensor_base> &rhs) {
     //[21 Aug 2024] This is a copy from BlockUniTensor; additionally, sign of rhs is included
     cytnx_int64 blockrhs;
-    // checking Type:
-    cytnx_error_msg(rhs->uten_type() != UTenType.BlockFermionic,
-                    "[ERROR] cannot add two UniTensor with different type/format.%s", "\n");
+    boost::intrusive_ptr<BlockFermionicUniTensor> Rtn = checked_block_fermionic_rhs(rhs, "add");
 
-    BlockFermionicUniTensor *Rtn = (BlockFermionicUniTensor *)rhs.get();
-
-    // 1) check each bond.
-    cytnx_error_msg(this->_bonds.size() != Rtn->_bonds.size(),
-                    "[ERROR] cannot add two BlockFermionicUniTensor with different rank!%s", "\n");
-    for (cytnx_int64 i = 0; i < this->_bonds.size(); i++) {
-      cytnx_error_msg(
-        this->_bonds[i] != Rtn->_bonds[i],
-        "[ERROR] Bond @ index: %d does not match. Therefore cannot perform Add of two UniTensor\n",
-        i);
-    }
+    // 1) check bonds.
+    check_arithmetic_syms(*this, *Rtn, "add");
+    cytnx_error_msg(this->bonds() != Rtn->bonds(),
+                    "[ERROR] Cannot add two BlockFermionicUniTensor with different bonds.%s", "\n");
 
     cytnx_error_msg(
       this->is_diag() != Rtn->is_diag(),
-      "[ERROR] cannot add BlockFermionicUniTensor with is_diag=true and is_diag=false.%s", "\n");
+      "[ERROR] Cannot add BlockFermionicUniTensor with is_diag=true and is_diag=false.%s", "\n");
 
     // 2) finding the blocks (they might be not in the same order!)
     for (cytnx_int64 b = 0; b < this->_blocks.size(); b++) {
@@ -2485,26 +2428,19 @@ namespace cytnx {
 
   void BlockFermionicUniTensor::Mul_(const boost::intrusive_ptr<UniTensor_base> &rhs) {
     //[21 Aug 2024] This is a copy from BlockUniTensor; additionally, sign of rhs is included
-    // checking Type:
     cytnx_int64 blockrhs;
-    cytnx_error_msg(rhs->uten_type() != UTenType.BlockFermionic,
-                    "[ERROR] cannot add two UniTensor with different type/format.%s", "\n");
+    boost::intrusive_ptr<BlockFermionicUniTensor> Rtn =
+      checked_block_fermionic_rhs(rhs, "multiply");
 
-    BlockFermionicUniTensor *Rtn = (BlockFermionicUniTensor *)rhs.get();
-
-    // 1) check each bond.
-    cytnx_error_msg(this->_bonds.size() != Rtn->_bonds.size(),
-                    "[ERROR] cannot add two BlockFermionicUniTensor with different rank!%s", "\n");
-    for (cytnx_int64 i = 0; i < this->_bonds.size(); i++) {
-      cytnx_error_msg(
-        this->_bonds[i] != Rtn->_bonds[i],
-        "[ERROR] Bond @ index: %d does not match. Therefore cannot perform Add of two UniTensor\n",
-        i);
-    }
+    // 1) check bonds.
+    check_arithmetic_syms(*this, *Rtn, "multiply");
+    cytnx_error_msg(this->bonds() != Rtn->bonds(),
+                    "[ERROR] Cannot multiply two BlockFermionicUniTensor with different bonds.%s",
+                    "\n");
 
     cytnx_error_msg(
       this->is_diag() != Rtn->is_diag(),
-      "[ERROR] cannot add BlockFermionicUniTensor with is_diag=true and is_diag=false.%s", "\n");
+      "[ERROR] Cannot add BlockFermionicUniTensor with is_diag=true and is_diag=false.%s", "\n");
 
     // 2) finding the blocks (they might be not in the same order!)
     for (cytnx_int64 b = 0; b < this->_blocks.size(); b++) {
@@ -2529,26 +2465,18 @@ namespace cytnx {
 
   void BlockFermionicUniTensor::Div_(const boost::intrusive_ptr<UniTensor_base> &rhs) {
     //[26 Sep 2025] This is a copy from Mul_ with *= replaced by /=
-    // checking Type:
     cytnx_int64 blockrhs;
-    cytnx_error_msg(rhs->uten_type() != UTenType.BlockFermionic,
-                    "[ERROR] cannot add two UniTensor with different type/format.%s", "\n");
+    boost::intrusive_ptr<BlockFermionicUniTensor> Rtn = checked_block_fermionic_rhs(rhs, "divide");
 
-    BlockFermionicUniTensor *Rtn = (BlockFermionicUniTensor *)rhs.get();
-
-    // 1) check each bond.
-    cytnx_error_msg(this->_bonds.size() != Rtn->_bonds.size(),
-                    "[ERROR] cannot add two BlockFermionicUniTensor with different rank!%s", "\n");
-    for (cytnx_int64 i = 0; i < this->_bonds.size(); i++) {
-      cytnx_error_msg(
-        this->_bonds[i] != Rtn->_bonds[i],
-        "[ERROR] Bond @ index: %d does not match. Therefore cannot perform Add of two UniTensor\n",
-        i);
-    }
+    // 1) check bonds.
+    check_arithmetic_syms(*this, *Rtn, "divide");
+    cytnx_error_msg(this->bonds() != Rtn->bonds(),
+                    "[ERROR] Cannot divide two BlockFermionicUniTensor with different bonds.%s",
+                    "\n");
 
     cytnx_error_msg(
       this->is_diag() != Rtn->is_diag(),
-      "[ERROR] cannot add BlockFermionicUniTensor with is_diag=true and is_diag=false.%s", "\n");
+      "[ERROR] Cannot add BlockFermionicUniTensor with is_diag=true and is_diag=false.%s", "\n");
 
     // 2) finding the blocks (they might be not in the same order!)
     for (cytnx_int64 b = 0; b < this->_blocks.size(); b++) {
@@ -2563,7 +2491,7 @@ namespace cytnx {
             // 2) dirty way: change _signflip; this is dirty because other BlockFermionicUniTensors
             // could depend on the block and are not aware of this sign flip!
             //  this->_signflip[b] = this->_signflip[b] ? true : false;
-            // 3) fast way: TODOfermion: implement Tensor.negmul, which does the multiplication and
+            // 3) fast way: TODOfermions: implement Tensor.negdiv, which does the division and
             // sign flip in one step
           }
           break;
@@ -2575,25 +2503,18 @@ namespace cytnx {
   void BlockFermionicUniTensor::Sub_(const boost::intrusive_ptr<UniTensor_base> &rhs) {
     //[21 Aug 2024] This is a copy from BlockUniTensor; additionally, sign of rhs is included
     cytnx_int64 blockrhs;
-    // checking Type:
-    cytnx_error_msg(rhs->uten_type() != UTenType.BlockFermionic,
-                    "[ERROR] cannot add two UniTensor with different type/format.%s", "\n");
+    boost::intrusive_ptr<BlockFermionicUniTensor> Rtn =
+      checked_block_fermionic_rhs(rhs, "subtract");
 
-    BlockFermionicUniTensor *Rtn = (BlockFermionicUniTensor *)rhs.get();
-
-    // 1) check each bond.
-    cytnx_error_msg(this->_bonds.size() != Rtn->_bonds.size(),
-                    "[ERROR] cannot add two BlockFermionicUniTensor with different rank!%s", "\n");
-    for (cytnx_int64 i = 0; i < this->_bonds.size(); i++) {
-      cytnx_error_msg(
-        this->_bonds[i] != Rtn->_bonds[i],
-        "[ERROR] Bond @ index: %d does not match. Therefore cannot perform Add of two UniTensor\n",
-        i);
-    }
+    // 1) check bonds.
+    check_arithmetic_syms(*this, *Rtn, "subtract");
+    cytnx_error_msg(this->bonds() != Rtn->bonds(),
+                    "[ERROR] Cannot subtract two BlockFermionicUniTensor with different bonds.%s",
+                    "\n");
 
     cytnx_error_msg(
       this->is_diag() != Rtn->is_diag(),
-      "[ERROR] cannot add BlockFermionicUniTensor with is_diag=true and is_diag=false.%s", "\n");
+      "[ERROR] Cannot add BlockFermionicUniTensor with is_diag=true and is_diag=false.%s", "\n");
 
     // 2) finding the blocks (they might be not in the same order!)
     for (cytnx_int64 b = 0; b < this->_blocks.size(); b++) {
@@ -2613,7 +2534,8 @@ namespace cytnx {
   void BlockFermionicUniTensor::_fx_group_duplicates(
     const std::vector<cytnx_uint64> &dup_bond_idxs,
     const std::vector<std::vector<cytnx_uint64>> &idx_mappers) {
-    //[21 Aug 2024] This is a copy from BlockUniTensor; adds signflips by taking -Tensor
+    //[21 Aug 2024] This is a copy from BlockUniTensor; adds signflips by taking -Tensor; might be
+    // more effiecent if it is done in the contiguous() step.
 
     // checking the bonds that are duplicates
     // auto mod_idxs = dup_bond_idxs; std::sort(mod_idx.begin(),mod_idx.end());
@@ -2623,8 +2545,6 @@ namespace cytnx {
 
     // process one by one:
     for (cytnx_int64 bn = 0; bn < dup_bond_idxs.size(); bn++) {
-      // cout << "BOND:" << dup_bond_idxs[bn] << endl;
-      // cout << "^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n";
       tmp_inner_to_outer_idx = this->_inner_to_outer_idx;
 
       for (cytnx_int64 i = 0; i < this->_inner_to_outer_idx.size(); i++) {
@@ -2652,23 +2572,8 @@ namespace cytnx {
           if (mask[a] == 1) continue;
           if (tmp_inner_to_outer_idx[a] == tmp_inner_to_outer_idx[b]) {
             // need to combine two!
-            // checking which bonds does not need to combine!
+            // checking which bonds do not need to be combined!
             mask[a] = 1;
-            /*
-            std::cout << "CALL DS:\n";
-            std::cout << no_combine << std::endl;
-            std::cout << "targ: old/new itoi:\n";
-            std::cout << this->_inner_to_outer_idx[b] << std::endl;
-            std::cout << tmp_inner_to_outer_idx[b] << std::endl;
-            std::cout << "----------\n" << std::endl;
-            std::cout << "src: old/new itoi:\n";
-            std::cout << this->_inner_to_outer_idx[a] << std::endl;
-            std::cout << tmp_inner_to_outer_idx[a] << std::endl;
-            std::cout << "----------\n" << std::endl;
-            std::cout << new_blocks.back().shape() << std::endl;
-            std::cout << this->_blocks[a].shape() << std::endl;
-            std::cout << "=============\n" << std::endl;
-            */
             if (new_signs.back() == this->_signflip[a]) {
               new_blocks.back() =
                 linalg::Directsum(new_blocks.back(), this->_blocks[a], no_combine);
@@ -2699,7 +2604,9 @@ namespace cytnx {
     for (cytnx_uint64 i = 0; i < this->_bonds.size(); i++) {
       if (this->_bonds[i].has_duplicate_qnums()) {
         has_dup.push_back(i);
-        idx_mappers.push_back(this->_bonds[i].group_duplicates_());
+        std::vector<cytnx_uint64> mapper;
+        this->_bonds[i] = this->_bonds[i].group_duplicates(mapper);
+        idx_mappers.push_back(mapper);
       }
     }
 
@@ -2715,7 +2622,7 @@ namespace cytnx {
     cytnx_error_msg(true, "[ERROR][BlockFermionicUniTensor][combineBonds] not implemented yet.%s",
                     "\n");
     cytnx_error_msg(this->is_diag(),
-                    "[ERROR][BlockFermionicUniTensor] cannot combineBonds when is_diag = true!%s",
+                    "[ERROR][BlockFermionicUniTensor] Cannot combineBonds when is_diag = true!%s",
                     "\n");
 
     cytnx_error_msg(indicators.size() < 2, "[ERROR] the number of bonds to combine must be > 1%s",
@@ -2730,7 +2637,7 @@ namespace cytnx {
 
     cytnx_error_msg(
       this->_is_diag,
-      "[ERROR] cannot combineBond on a is_diag=True UniTensor. suggestion: try "
+      "[ERROR] Cannot combineBond on a is_diag=True UniTensor. suggestion: try "
       "UniTensor.to_dense()/to_dense_() first.%s [NOTE] this is BlockFermionicUniTensor, so "
       "currently under developing!\n",
       "\n");
@@ -2761,8 +2668,6 @@ namespace cytnx {
         }
       }
     }
-    // std::cout << idx_mapper << std::endl;
-    // std::cout << new_shape_aft_perm << std::endl;
 
     this->permute_(idx_mapper);
     this->contiguous_();
@@ -2770,18 +2675,16 @@ namespace cytnx {
     // group bonds:
     std::vector<Bond> new_bonds;
     std::vector<cytnx_uint64> cb_stride(indicators.size());
-    // std::cout << "idor" << idor << std::endl;
-    // std::cout << "rank" << this->rank() << std::endl;
     for (int i = 0; i < this->rank(); i++) {
       if (i == idor) {
-        Bond tmp = this->_bonds[i];
+        Bond tmp = this->_bonds[i].clone();
         cb_stride[0] = this->_bonds[i].qnums().size();
         for (int j = 1; j < indicators.size(); j++) {
           cb_stride[j] = this->_bonds[i + j].qnums().size();
           if (force)
             tmp._impl->force_combineBond_(this->_bonds[i + j]._impl, false);  // no grouping
           else
-            tmp.combineBond_(this->_bonds[i + j], false);  // no grouping
+            tmp = tmp.combineBond(this->_bonds[i + j], false);  // no grouping
         }
         new_bonds.push_back(tmp);
         i += indicators.size() - 1;
@@ -2798,10 +2701,7 @@ namespace cytnx {
 
     // reshape each blocks, and update_inner_to_outer_idx:
     // process stride:
-    memcpy(&cb_stride[0], &cb_stride[1], sizeof(cytnx_uint64) * (cb_stride.size() - 1));
-    // for(int i=cb_stride.size()-2;i>=0;i--){
-    //     cb_stride[i] = cb_stride[i+1];
-    // }
+    std::copy(cb_stride.begin() + 1, cb_stride.end(), cb_stride.begin());
     cb_stride.back() = 1;
     for (int i = cb_stride.size() - 2; i >= 0; i--) {
       cb_stride[i] *= cb_stride[i + 1];
@@ -2819,34 +2719,25 @@ namespace cytnx {
           new_shape.push_back(this->_blocks[b].shape()[i]);
         }
       }
-      this->_blocks[b].reshape_(new_shape);
+      // Rebind to a freshly-reshaped block instead of mutating the (possibly shared) block
+      // Tensor in place, so other UniTensors sharing this block are not corrupted (#724).
+      this->_blocks[b] = this->_blocks[b].reshape(new_shape);
     }
-
-    // cout<<"AAAAAAAAAAAAAAAAAAAAAAA"<<this->get_qindices(2)<<endl;
-    // cout<<"AAAAAAAAAAAAAAAAAAAAAAA"<<this->bonds()<<endl;
 
     for (int b = 0; b < this->_blocks.size(); b++) {
       this->_inner_to_outer_idx[b][idor] *= cb_stride[0];
       for (int i = idor + 1; i < idor + indicators.size(); i++) {
         this->_inner_to_outer_idx[b][idor] += this->_inner_to_outer_idx[b][i] * cb_stride[i - idor];
       }
-      if (idor + indicators.size() < this->_inner_to_outer_idx[b].size()) {
-        memcpy(
-          &this->_inner_to_outer_idx[b][idor + 1],
-          &this->_inner_to_outer_idx[b][idor + indicators.size()],
-          sizeof(cytnx_uint64) * (this->_inner_to_outer_idx[b].size() - idor - indicators.size()));
-      }
-      this->_inner_to_outer_idx[b].resize(this->rank());
+      auto &itoi = this->_inner_to_outer_idx[b];
+      itoi.erase(itoi.begin() + idor + 1, itoi.begin() + idor + indicators.size());
     }
-    // std::cout << this->_inner_to_outer_idx << std::endl;
 
     // change rowrank:
     this->_rowrank = newrowrank;
 
     this->_is_braket_form = this->_update_braket();
 
-    // cout<<"BBBBBBBBBBBBBBBBBBBBBBB"<<this->get_qindices(2)<<endl;
-    // cout<<"BBBBBBBBBBBBBBBBBBBBBBB"<<this->bonds()<<endl;
     // regroup:
     this->group_basis_();
   }
@@ -2861,8 +2752,10 @@ namespace cytnx {
     // find the index of label:
     for (cytnx_uint64 i = 0; i < indicators.size(); i++) {
       it = std::find(this->_labels.begin(), this->_labels.end(), indicators[i]);
-      cytnx_error_msg(it == this->_labels.end(),
-                      "[ERROR] label '%s' not found in current UniTensor\n", indicators[i].c_str());
+      cytnx_error_msg(
+        it == this->_labels.end(),
+        "[ERROR][BlockFermionicUniTensor][combineBond] Label '%s' not found in UniTensor '%s'.\n",
+        indicators[i].c_str(), this->_name.c_str());
       idx_mapper.push_back(std::distance(this->_labels.begin(), it));
     }
     this->combineBonds(idx_mapper, force);
@@ -2897,8 +2790,11 @@ namespace cytnx {
     this->combineBonds(idx_mapper, force);
   }
 
-  void _bkf_from_dn(BlockFermionicUniTensor *ths, DenseUniTensor *rhs, const bool &force) {
-    if (!force) {
+  void _bkf_from_dn(BlockFermionicUniTensor *ths, DenseUniTensor *rhs, bool force,
+                    cytnx_double tol) {
+    //[14 May 2026] This is a copy from BlockUniTensor; The name is changed (BKF instead of BK);
+    // signflips are initialized to be all false
+    if (!force && !rhs->bonds().empty()) {
       // more checking:
       if (int(rhs->bond_(0).type()) != bondType::BD_NONE) {
         for (int i = 0; i < rhs->bonds().size(); i++) {
@@ -2913,7 +2809,7 @@ namespace cytnx {
     cytnx_uint64 total_elem = rhs->_block.storage().size();
 
     std::vector<cytnx_uint64> stride_rhs(rhs->shape().size(), 1);
-    ths->_signflip = std::vector<bool>(rhs->shape().size(), EVEN);
+    ths->reset_signflip_();
     for (int i = (rhs->rank() - 2); i >= 0; i--) {
       stride_rhs[i] = stride_rhs[i + 1] * rhs->shape()[i + 1];
     }
@@ -2925,44 +2821,41 @@ namespace cytnx {
       if (elem.exists()) {
         elem = rhs->_block.at(cart);
       } else {
-        if (!force)
-          if (abs(Scalar(rhs->_block.at(cart))) > 1e-14) {
-            cytnx_error_msg(true,
-                            "[ERROR] force = false, trying to convert DenseUT to BlockUT that "
-                            "violate the symmetry structure.%s",
-                            "\n");
-          }
+        if (!force && abs(Scalar(rhs->_block.at(cart))) > tol) {
+          cytnx_error_msg(true,
+                          "[ERROR] force = false, trying to convert DenseUT to BlockUT that "
+                          "violate the symmetry structure.%s",
+                          "\n");
+        }
       }
     }
   }
 
-  void _bkf_from_bk(BlockFermionicUniTensor *ths, BlockUniTensor *rhs, const bool &force) {
-    cytnx_error_msg(true, "[ERROR] BlockFermionicUT-> BlockUT not implemented.%s", "\n");
-  }
+  void BlockFermionicUniTensor::from_(const boost::intrusive_ptr<UniTensor_base> &rhs, bool force,
+                                      cytnx_double tol) {
+    //[14 May 2026] This is a copy from BlockUniTensor; calls the right functions (with BKS instead
+    // of BK)
 
-  void _bkf_from_bkf(BlockFermionicUniTensor *ths, BlockFermionicUniTensor *rhs,
-                     const bool &force) {
-    cytnx_error_msg(true, "[ERROR] BlockFermionicUT-> BlockFermionicUT not implemented.%s", "\n");
-  }
-
-  void BlockFermionicUniTensor::from_(const boost::intrusive_ptr<UniTensor_base> &rhs,
-                                      const bool &force) {
     // checking shape:
     cytnx_error_msg(this->shape() != rhs->shape(), "[ERROR][from_] shape does not match.%s", "\n");
 
     if (rhs->uten_type() == UTenType.Dense) {
-      _bkf_from_dn(this, (DenseUniTensor *)(rhs.get()), force);
+      _bkf_from_dn(this, (DenseUniTensor *)(rhs.get()), force, tol);
     } else if (rhs->uten_type() == UTenType.Block) {
-      _bkf_from_bk(this, (BlockUniTensor *)(rhs.get()), force);
+      cytnx_error_msg(true,
+                      "[ERROR] BlockFermionicUniTensor -> BlockUniTensor not implemented. Convert "
+                      "to DenseUniTensor first if this conversion is really intended.%s",
+                      "\n");
     } else if (rhs->uten_type() == UTenType.BlockFermionic) {
-      _bkf_from_bkf(this, (BlockFermionicUniTensor *)(rhs.get()), force);
+      cytnx_error_msg(true,
+                      "[ERROR] BlockFermionicUniTensor -> BlockFermionicUniTensor not implemented. "
+                      "Convert to DenseUniTensor first if this conversion is really intended.%s",
+                      "\n");
     } else {
       cytnx_error_msg(
-        true, "[ERROR] unsupport conversion of UniTensor from %s => BlockFermionicUniTensor\n",
+        true, "[ERROR] Unsupported conversion of UniTensor from %s -> BlockFermionicUniTensor.\n",
         UTenType.getname(rhs->uten_type()).c_str());
     }
   }
 
 }  // namespace cytnx
-
-#endif  // BACKEND_TORCH

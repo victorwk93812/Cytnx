@@ -5,7 +5,6 @@
 
 namespace cytnx {
   namespace linalg_internal {
-    using namespace std;
 
 #define _TNinB_REDUCE_ 512
 
@@ -427,7 +426,6 @@ namespace cytnx {
 
       // alloc mem for each block:
       T *dblk;
-      // std::cout << NBlocks*sizeof(cytnx_double) << std::endl;
       cudaMalloc((void **)&dblk, NBlocks * sizeof(T));
 
       if (NBlocks == 1) {
@@ -466,7 +464,6 @@ namespace cytnx {
 
       // alloc mem for each block:
       T *dblk;
-      // std::cout << NBlocks*sizeof(cytnx_double) << std::endl;
       cudaMalloc((void **)&dblk, NBlocks * sizeof(T));
 
       if (NBlocks == 1) {

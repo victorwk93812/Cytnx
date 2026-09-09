@@ -2,14 +2,12 @@
 #include "Accessor.hpp"
 #include "Generator.hpp"
 
-#ifdef BACKEND_TORCH
-#else
-  #include "backend/algo_internal_cpu/Concate_internal.hpp"
-  #ifdef UNI_GPU
-    #include "backend/algo_internal_gpu/cuConcate_internal.hpp"
-  #endif
-  #include "backend/Storage.hpp"
-  #include "backend/Scalar.hpp"
+#include "backend/algo_internal_cpu/Concate_internal.hpp"
+#ifdef UNI_GPU
+  #include "backend/algo_internal_gpu/cuConcate_internal.hpp"
+#endif
+#include "backend/Storage.hpp"
+#include "backend/Scalar.hpp"
 namespace cytnx {
   namespace algo {
     typedef Accessor ac;
@@ -24,7 +22,7 @@ namespace cytnx {
       // 2. all tensors must be rank-2!
       // 3. device matching
       // 4. dimension matching
-      cytnx_error_msg(In_tensors.size() == 0, "[ERROR][Hstack] cannot have empty input list!%s",
+      cytnx_error_msg(In_tensors.size() == 0, "[ERROR][Hstack] Cannot have empty input list!%s",
                       "\n");
       cytnx_error_msg(In_tensors[0].shape().size() != 2,
                       "[ERROR][Hstack] elem: [0], Vstack can only work for rank-2 tensors.%s",
@@ -41,12 +39,8 @@ namespace cytnx {
       bool need_convert = false;
       // checking:
       for (int i = 1; i < In_tensors.size(); i++) {
-        if (In_tensors[i].dtype() != dtype_id) {
-          need_convert = true;
-          if (In_tensors[i].dtype() < dtype_id) {
-            dtype_id = In_tensors[i].dtype();
-          }
-        }
+        // promote across the real/complex boundary rather than reducing to the lower-enum dtype.
+        dtype_id = Type.type_promote(dtype_id, In_tensors[i].dtype());
 
         cytnx_error_msg(
           In_tensors[i].device() != device_id,
@@ -60,6 +54,9 @@ namespace cytnx {
         Ds[i] = In_tensors[i].shape()[1];
         Dcomb += Ds[i];
       }
+      // any tensor whose dtype differs from the promoted dtype must be converted below.
+      for (size_t i = 0; i < In_tensors.size(); i++)
+        if (In_tensors[i].dtype() != dtype_id) need_convert = true;
       cytnx_error_msg(dtype_id == Type.Bool,
                       "[ERROR][Hstack] currently does not support Bool type!%s", "\n");
       // conversion type:
@@ -92,20 +89,18 @@ namespace cytnx {
         algo_internal::hConcate_internal((char *)out.storage().data(), rawPtr, Ds, Dshare, Dcomb,
                                          Type.typeSize(dtype_id));
       } else {
-  #ifdef UNI_GPU
+#ifdef UNI_GPU
         checkCudaErrors(cudaSetDevice(device_id));
         algo_internal::cuhConcate_internal((char *)out.storage().data(), rawPtr, Ds, Dshare, Dcomb,
                                            Type.typeSize(dtype_id));
-  #else
+#else
         cytnx_error_msg(
           true, "[ERROR][Hstack_] input is on GPU but current cytnx is compiled without GPU.%s",
           "\n");
-  #endif
+#endif
       }
 
       return out;
     }
   }  // namespace algo
 }  // namespace cytnx
-
-#endif

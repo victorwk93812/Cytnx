@@ -11,16 +11,18 @@
 #include "utils/vec_print.hpp"
 #include <iomanip>
 
-#ifdef BACKEND_TORCH
-#else
-
 namespace cytnx {
   namespace linalg {
     typedef Accessor ac;
-    using namespace std;
 
     // <A|B>
     static Scalar _Dot(const UniTensor &A, const UniTensor &B) {
+      // For a fermionic tensor the bra-ket contraction carries sign flips; applying
+      // fermion_twists() to the dagger (bra) operand cancels them so the result is the true scalar
+      // product. For bosonic/dense tensors fermion_twists() is not defined, so use the plain
+      // contraction.
+      if (A.uten_type() == UTenType.BlockFermionic)
+        return Contract(A.Dagger().fermion_twists(), B).item();
       return Contract(A.Dagger(), B).item();
     }
 
@@ -31,11 +33,15 @@ namespace cytnx {
       std::vector<UniTensor> psi_s;
       //[require] Tin should be provided!
 
-      double Norm = double(Contract(Tin, Tin.Dagger()).item().real());
-      Norm = std::sqrt(Norm);
+      // Frobenius norm is sign-flip independent, so it is the correct vector norm for fermionic
+      // tensors too (and equals sqrt(<Tin|Tin>) for bosonic).
+      double Norm = double(Tin.norm());
 
       UniTensor psi_1 = Tin / Norm;
       psi_1.contiguous_();
+      // Pin the Krylov vectors to the sign frame with all signflips applied and the vector
+      // arithmetic below stay consistent; no-op for bosonic/dense tensors.
+      psi_1.apply_();
       if (is_V) {
         psi_s.push_back(psi_1);
       }
@@ -45,7 +51,7 @@ namespace cytnx {
       bool cvg_fin = false;
 
       // declare variables, A,B should be real if LinOp is hermitian!
-      Tensor As = zeros({1}, Hop->dtype() < 3 ? Hop->dtype() + 2 : Hop->dtype(), Tin.device());
+      Tensor As = zeros({1}, Type.to_real(Hop->dtype()), Tin.device());
       Tensor Bs = As.clone();
       Scalar E;
 
@@ -55,6 +61,7 @@ namespace cytnx {
       // i=0
       //-------------------------------------------------
       new_psi = Hop->matvec(psi_1);
+      new_psi.apply_();  // resolve pending fermionic signflip; no-op for bosonic/dense
 
       /*
          checking if the output match input:
@@ -71,7 +78,7 @@ namespace cytnx {
       auto alpha = _Dot(new_psi, psi_1).real();
       As(0) = alpha;
       new_psi -= alpha * psi_1;
-      auto beta = new_psi.Norm().item();
+      double beta = double(new_psi.norm());
       Bs(0) = beta;
       psi_0 = psi_1;
       new_psi /= beta;
@@ -87,6 +94,7 @@ namespace cytnx {
       // iteration LZ:
       for (unsigned int i = 1; i < Maxiter; i++) {
         new_psi = Hop->matvec(psi_1);
+        new_psi.apply_();  // resolve pending fermionic signflip; no-op for bosonic/dense
         alpha = _Dot(new_psi, psi_1).real();
         As.append(alpha);
         new_psi -= (alpha * psi_1 + beta * psi_0);
@@ -103,7 +111,7 @@ namespace cytnx {
           break;
         }
 
-        beta = new_psi.Norm().item();
+        beta = double(new_psi.norm());
         Bs.append(beta);
 
         if (beta == 0) {
@@ -192,5 +200,3 @@ namespace cytnx {
 
   }  // namespace linalg
 }  // namespace cytnx
-
-#endif  // BACKEND_TORCH

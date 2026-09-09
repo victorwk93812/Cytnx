@@ -8,11 +8,7 @@
 #include "Device.hpp"
 #include "Type.hpp"
 
-#ifdef BACKEND_TORCH
-  #include "backend_torch/Type_convert.hpp"  // maybe we dont need this?
-#else
-  #include "backend/Storage.hpp"
-#endif
+#include "backend/Storage.hpp"
 
 #include "Tensor.hpp"
 #include "Generator.hpp"
@@ -30,18 +26,11 @@
 #include "Network.hpp"
 #include "Bond.hpp"
 
-#ifdef BACKEND_TORCH
-#else
-  #include "backend/Scalar.hpp"
-#endif
+#include "backend/Scalar.hpp"
 
 #include "LinOp.hpp"
 #include "utils/is.hpp"
 #include "utils/print.hpp"
-
-#include "tn_algo/MPS.hpp"
-#include "tn_algo/MPO.hpp"
-#include "tn_algo/DMRG.hpp"
 
 #include "Gncon.hpp"
 

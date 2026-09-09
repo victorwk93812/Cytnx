@@ -1,16 +1,45 @@
-#include <typeinfo>
 #include "UniTensor.hpp"
-#include "utils/utils.hpp"
 
+#include <filesystem>
+#include <typeinfo>
+
+#include "utils/utils.hpp"
 #include "linalg.hpp"
 #include "random.hpp"
 
-using namespace std;
-
-#ifdef BACKEND_TORCH
-#else
-
 namespace cytnx {
+  namespace {
+    constexpr unsigned int kLegacyUniTensorMagic = 555;
+    constexpr unsigned int kVersionedUniTensorMagic = 556;
+    constexpr unsigned int kCurrentUniTensorFileVersion = 1;
+
+    boost::intrusive_ptr<UniTensor_base> make_unitensor_impl_from_type(const int utentype) {
+      if (utentype == UTenType.Dense) {
+        return boost::intrusive_ptr<UniTensor_base>(new DenseUniTensor());
+      }
+      if (utentype == UTenType.Block) {
+        return boost::intrusive_ptr<UniTensor_base>(new BlockUniTensor());
+      }
+      if (utentype == UTenType.BlockFermionic) {
+        return boost::intrusive_ptr<UniTensor_base>(new BlockFermionicUniTensor());
+      }
+
+      cytnx_error_msg(utentype == UTenType.Void,
+                      "[ERROR][UniTensor::_Load] The file contains an uninitialized UniTensor of "
+                      "type Void. The file seems corrupt.%s",
+                      "\n");
+      cytnx_error_msg(utentype == UTenType.Sparse,
+                      "[ERROR][UniTensor::_Load] The file contains a SparseUniTensor, which is "
+                      "deprecated (saved with an old Cytnx version, or the file is corrupt). Use "
+                      "BlockUniTensor or LinOp instead.%s",
+                      "\n");
+      cytnx_error_msg(true,
+                      "[ERROR][UniTensor::_Load] Unknown UniTensor type id '%d' (corrupt or "
+                      "incompatible file?)\n",
+                      utentype);
+      return boost::intrusive_ptr<UniTensor_base>();
+    }
+  }  // namespace
 
   UniTensor UniTensor::Pow(const double &p) const { return cytnx::linalg::Pow(*this, p); }
   UniTensor &UniTensor::Pow_(const double &p) {
@@ -25,10 +54,7 @@ namespace cytnx {
   }
 
   UniTensor UniTensor::Add(const UniTensor &rhs) const { return cytnx::linalg::Add(*this, rhs); }
-  UniTensor UniTensor::Add(const Scalar &rhs) const {
-    // cout << "lyer1: " << rhs << endl;
-    return cytnx::linalg::Add(*this, rhs);
-  }
+  UniTensor UniTensor::Add(const Scalar &rhs) const { return cytnx::linalg::Add(*this, rhs); }
 
   UniTensor UniTensor::Sub(const UniTensor &rhs) const { return cytnx::linalg::Sub(*this, rhs); }
   UniTensor UniTensor::Sub(const Scalar &rhs) const { return cytnx::linalg::Sub(*this, rhs); }
@@ -42,23 +68,19 @@ namespace cytnx {
   void UniTensor::_Save(std::fstream &f) const {
     cytnx_error_msg(!f.is_open(), "[ERROR][UniTensor] invalid fstream!.%s", "\n");
     cytnx_error_msg(this->_impl->uten_type_id == UTenType.Void,
-                    "[ERROR][UniTensor] cannot save an uninitialized UniTensor.%s", "\n");
+                    "[ERROR][UniTensor] Cannot save an uninitialized UniTensor.%s", "\n");
+    cytnx_error_msg(this->_impl->uten_type() == UTenType.Sparse,
+                    "[ERROR] SparseUniTensor is deprecated. Use BlockUniTensor or LinOp instead.%s",
+                    "\n");
 
-    // temporary disable:
-    // cytnx_error_msg(this->_impl->uten_type_id==UTenType.Sparse,"[ERROR] Save for SparseUniTensor
-    // is under developing!!%s","\n");
-
-    if (this->_impl->uten_type_id == UTenType.Sparse)
-      cytnx_error_msg(this->is_contiguous() == false,
-                      "[ERROR] Save for SparseUniTensor requires it to be contiguous. Call "
-                      "UniTensor.contiguous() first. %s",
-                      "\n");
-
-    unsigned int IDDs = 555;
+    unsigned int IDDs = kVersionedUniTensorMagic;
     f.write((char *)&IDDs, sizeof(unsigned int));
+    unsigned int version = kCurrentUniTensorFileVersion;
+    f.write((char *)&version, sizeof(unsigned int));
+
     // first, save common meta data:
     f.write((char *)&this->_impl->uten_type_id,
-            sizeof(int));  // uten type, this is used to determine Sparse/Dense upon load
+            sizeof(int));  // uten type, this is used to determine Block/Dense upon load
     f.write((char *)&this->_impl->_is_braket_form, sizeof(bool));
     f.write((char *)&this->_impl->_is_tag, sizeof(bool));
     f.write((char *)&this->_impl->_is_diag, sizeof(bool));
@@ -74,7 +96,7 @@ namespace cytnx {
     cytnx_uint64 rank = this->_impl->_labels.size();
     f.write((char *)&rank, sizeof(cytnx_uint64));
     for (cytnx_uint64 i = 0; i < rank; i++) {
-      size_t tmp = this->_impl->_labels[i].size();
+      std::size_t tmp = this->_impl->_labels[i].size();
       f.write((char *)&tmp, sizeof(this->_impl->_labels[i].size()));
     }
     for (cytnx_uint64 i = 0; i < rank; i++) {
@@ -94,29 +116,21 @@ namespace cytnx {
 
     unsigned int tmpIDDs;
     f.read((char *)&tmpIDDs, sizeof(unsigned int));
-    cytnx_error_msg(tmpIDDs != 555, "[ERROR] the object is not a cytnx UniTensor!%s", "\n");
+    unsigned int version = 0;
+    if (tmpIDDs == kVersionedUniTensorMagic) {
+      f.read((char *)&version, sizeof(unsigned int));
+      cytnx_error_msg(version != kCurrentUniTensorFileVersion,
+                      "[ERROR][UniTensor::_Load] Unsupported UniTensor file format version '%u'.%s",
+                      version, "\n");
+    } else {
+      cytnx_error_msg(tmpIDDs != kLegacyUniTensorMagic,
+                      "[ERROR] the object is not a cytnx UniTensor!%s", "\n");
+    }
 
     int utentype;
     f.read((char *)&utentype,
-           sizeof(int));  // uten type, this is used to determine Sparse/Dense upon load
-    if (utentype == UTenType.Dense) {
-      this->_impl = boost::intrusive_ptr<UniTensor_base>(new DenseUniTensor());
-    } else if (utentype == UTenType.Sparse) {
-      // temporary disable:
-      // cytnx_error_msg(this->_impl->uten_type_id==UTenType.Sparse,"[ERROR] Save for
-      // SparseUniTensor is under developing!!%s","\n");
-      // this->_impl = boost::intrusive_ptr<UniTensor_base>(new SparseUniTensor());
-      cytnx_error_msg(true,
-                      "[ERROR] the file is SparseUniTensor which is deprecated. Either it's from a "
-                      "erly version or something wrong!%s",
-                      "\n");
-    } else if (utentype == UTenType.Block) {
-      this->_impl = boost::intrusive_ptr<UniTensor_base>(new BlockUniTensor());
-    } else if (utentype == UTenType.BlockFermionic) {
-      this->_impl = boost::intrusive_ptr<UniTensor_base>(new BlockFermionicUniTensor());
-    } else {
-      cytnx_error_msg(true, "[ERROR] Unknown UniTensor type!%s", "\n");
-    }
+           sizeof(int));  // uten type, this is used to determine Block/Dense upon load
+    this->_impl = make_unitensor_impl_from_type(utentype);
 
     f.read((char *)&this->_impl->_is_braket_form, sizeof(bool));
     f.read((char *)&this->_impl->_is_tag, sizeof(bool));
@@ -126,10 +140,8 @@ namespace cytnx {
     cytnx_uint32 len_name;
     f.read((char *)&len_name, sizeof(cytnx_uint32));
     if (len_name != 0) {
-      char *cname = (char *)malloc(sizeof(char) * len_name);
-      f.read(cname, sizeof(char) * len_name);
-      this->_impl->_name = std::string(cname);
-      free(cname);
+      this->_impl->_name.resize(len_name);
+      f.read(this->_impl->_name.data(), sizeof(char) * len_name);
     }
 
     cytnx_uint64 rank;
@@ -137,8 +149,8 @@ namespace cytnx {
     this->_impl->_labels.resize(rank);
     this->_impl->_bonds.resize(rank);
     for (cytnx_uint64 i = 0; i < rank; i++) {
-      size_t tmp;
-      f.read((char *)&tmp, sizeof(size_t));
+      std::size_t tmp;
+      f.read((char *)&tmp, sizeof(std::size_t));
       this->_impl->_labels[i].resize(tmp);
     }
     for (cytnx_uint64 i = 0; i < rank; i++) {
@@ -151,33 +163,34 @@ namespace cytnx {
     }
 
     // second, let dispatch to do remaining loading.
-    this->_impl->_load_dispatch(f);
+    this->_impl->_load_dispatch(f, version);
   }
 
   void UniTensor::Save(const std::string &fname) const {
-    fstream f;
-    f.open((fname + ".cytnx"), ios::out | ios::trunc | ios::binary);
+    std::fstream f;
+    if (std::filesystem::path(fname).has_extension()) {
+      // filename extension is given
+      f.open(fname, std::ios::out | std::ios::trunc | std::ios::binary);
+    } else {
+      // add filename extension
+      cytnx_warning_msg(true,
+                        "Missing file extension in fname '%s'. I am adding the extension '.cytnx'. "
+                        "This is deprecated, please provide the file extension in the future.\n",
+                        fname.c_str());
+      f.open((fname + ".cytnx"), std::ios::out | std::ios::trunc | std::ios::binary);
+    }
     if (!f.is_open()) {
       cytnx_error_msg(true, "[ERROR] invalid file path for save.%s", "\n");
     }
     this->_Save(f);
     f.close();
   }
-  void UniTensor::Save(const char *fname) const {
-    fstream f;
-    string ffname = string(fname) + ".cytnx";
-    f.open((ffname), ios::out | ios::trunc | ios::binary);
-    if (!f.is_open()) {
-      cytnx_error_msg(true, "[ERROR] invalid file path for save.%s", "\n");
-    }
-    this->_Save(f);
-    f.close();
-  }
+  void UniTensor::Save(const char *fname) const { Save(std::string(fname)); }
 
   UniTensor UniTensor::Load(const std::string &fname) {
     UniTensor out;
-    fstream f;
-    f.open(fname, ios::in | ios::binary);
+    std::fstream f;
+    f.open(fname, std::ios::in | std::ios::binary);
     if (!f.is_open()) {
       cytnx_error_msg(true, "[ERROR] invalid file path for load. >> %s\n", fname.c_str());
     }
@@ -185,17 +198,8 @@ namespace cytnx {
     f.close();
     return out;
   }
-  UniTensor UniTensor::Load(const char *fname) {
-    UniTensor out;
-    fstream f;
-    f.open(fname, ios::in | ios::binary);
-    if (!f.is_open()) {
-      cytnx_error_msg(true, "[ERROR] invalid file path for load. >> %s\n", fname);
-    }
-    out._Load(f);
-    f.close();
-    return out;
-  }
+  UniTensor UniTensor::Load(const char *fname) { return UniTensor::Load(std::string(fname)); }
+
   // Random Generators:
   UniTensor UniTensor::normal(const cytnx_uint64 &Nelem, const double &mean, const double &std,
                               const std::vector<std::string> &in_labels, const unsigned int &seed,
@@ -238,7 +242,7 @@ namespace cytnx {
       }
     } else {
       cytnx_error_msg(true,
-                      "[ERROR] cannot perform inplace random generation on a UniTensor which is "
+                      "[ERROR] Cannot perform inplace random generation on a UniTensor which is "
                       "not Dense or Block.%s",
                       "\n");
     }
@@ -255,7 +259,7 @@ namespace cytnx {
       }
     } else {
       cytnx_error_msg(true,
-                      "[ERROR] cannot perform inplace random generation on a UniTensor which is "
+                      "[ERROR] Cannot perform inplace random generation on a UniTensor which is "
                       "not Dense or Block.%s",
                       "\n");
     }
@@ -263,4 +267,3 @@ namespace cytnx {
   }
 
 }  // namespace cytnx
-#endif

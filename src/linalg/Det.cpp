@@ -1,12 +1,10 @@
 #include "linalg.hpp"
 
 #include <iostream>
+#include "Generator.hpp"
 #include "Tensor.hpp"
 
-#ifdef BACKEND_TORCH
-#else
-
-  #include "backend/linalg_internal_interface.hpp"
+#include "backend/linalg_internal_interface.hpp"
 namespace cytnx {
   namespace linalg {
     Tensor Det(const Tensor &Tl) {
@@ -22,9 +20,13 @@ namespace cytnx {
       if (Tl.dtype() > 4) {
         // do conversion:
         _tl = _tl.astype(Type.Double);
-        out.Init({1}, Type.Double, Device.cpu);  // scalar, so on cpu always!
+        out.Init({}, Type.Double, Device.cpu);  // scalar, so on cpu always!
       } else {
-        out.Init({1}, _tl.dtype(), Device.cpu);  // scalar, so on cpu always!
+        out.Init({}, _tl.dtype(), Device.cpu);  // scalar, so on cpu always!
+      }
+
+      if (Tl.is_empty()) {
+        return ones({}, out.dtype(), Device.cpu);
       }
 
       if (Tl.device() == Device.cpu) {
@@ -34,22 +36,20 @@ namespace cytnx {
         return out;
 
       } else {
-  #ifdef UNI_GPU
+#ifdef UNI_GPU
         // cytnx_error_msg(true, "[Det] on GPU Developing!%s", "\n");
         checkCudaErrors(cudaSetDevice(Tl.device()));
         cytnx::linalg_internal::lii.cuDet_ii[_tl.dtype()](
           out._impl->storage()._impl->data(), _tl._impl->storage()._impl, Tl.shape()[0]);
 
         return out;
-  #else
+#else
         cytnx_error_msg(true, "[Det] fatal error,%s",
                         "try to call the gpu section without CUDA support.\n");
         return Tensor();
-  #endif
+#endif
       }
     }
 
   }  // namespace linalg
 }  // namespace cytnx
-
-#endif

@@ -61,15 +61,15 @@ Let's first create this two-site  MPS wave function (here, we set virtual bond d
 ..     bool is_diag = true;
 ..     auto A = UniTensor({Bond(chi),Bond(2),Bond(chi)},{"a","0","b"},-1,Type.Double,Device.cpu,is_diag);
 ..     auto B = UniTensor(A.bonds(),{"c","1","d"},-1,Type.Double,Device.cpu,is_diag);
-..     random::Make_normal(B.get_block_(),0,0.2);
-..     random::Make_normal(A.get_block_(),0,0.2);
+..     random::normal_(B.get_block_(),0,0.2);
+..     random::normal_(A.get_block_(),0,0.2);
 ..     A.print_diagram();
 ..     B.print_diagram();
 
 ..     auto la = UniTensor({Bond(chi),Bond(chi)},{"b","c"},-1,Type.Double,Device.cpu,true);
 ..     auto lb = UniTensor({Bond(chi),Bond(chi)},{"d","e"},-1,Type.Double,Device.cpu,true);
-..     la.put_block(ones(chi));
-..     lb.put_block(ones(chi));
+..     la.put_block(ones({chi}));
+..     lb.put_block(ones({chi}));
 
 ..     la.print_diagram();
 ..     lb.print_diagram();
@@ -209,15 +209,15 @@ Here, let's construct this imaginary time evolution operator with parameter :mat
 ..     auto Sz = physics::pauli("z").real();
 ..     auto Sx = physics::pauli("x").real();
 ..     auto I  = eye(2);
-..     cout << Sz << endl;
-..     cout << Sx << endl;
+..     std::cout << Sz << std::endl;
+..     std::cout << Sx << std::endl;
 
 
 ..     // Construct the local Hamiltonian
 ..     auto TFterm = linalg::Kron(Sx,I) + linalg::Kron(I,Sx);
 ..     auto ZZterm = linalg::Kron(Sz,Sz);
 ..     auto H = Hx*TFterm + J*ZZterm;
-..     cout << H << endl;
+..     std::cout << H << std::endl;
 
 
 ..     // Build Evolution Operator
@@ -304,10 +304,10 @@ At the beginning of each iteration, we evaluate the energy expectation value :ma
 .. code-block:: python
     :linenos:
 
-    A.relabels_(["a","0","b"])
-    B.relabels_(["c","1","d"])
-    la.relabels_(["b","c"])
-    lb.relabels_(["d","e"])
+    A.relabel_(["a","0","b"])
+    B.relabel_(["c","1","d"])
+    la.relabel_(["b","c"])
+    lb.relabel_(["d","e"])
 
 
     ## contract all
@@ -329,7 +329,7 @@ At the beginning of each iteration, we evaluate the energy expectation value :ma
     # Note that X,Xt contract will result a rank-0 tensor, which can use item() toget element
     XNorm = cytnx.Contract(X,Xt).item()
     XH = cytnx.Contract(X,H)
-    XH.relabels_(["d","e","0","1"])
+    XH.relabel_(["d","e","0","1"])
 
 
     XHX = cytnx.Contract(Xt,XH).item() ## rank-0
@@ -348,10 +348,10 @@ At the beginning of each iteration, we evaluate the energy expectation value :ma
 .. .. code-block:: c++
 ..     :linenos:
 
-..     A.relabels_({"a","0","b"});
-..     B.relabels_({"c","1","d"});
-..     la.relabels_({"b","c"});
-..     lb.relabels_({"d","e"});
+..     A.relabel_({"a","0","b"});
+..     B.relabel_({"c","1","d"});
+..     la.relabel_({"b","c"});
+..     lb.relabel_({"d","e"});
 
 
 ..     // contract all
@@ -366,16 +366,16 @@ At the beginning of each iteration, we evaluate the energy expectation value :ma
 ..     Scalar XNorm = cyx::Contract(X,Xt).item();
 ..     UniTensor XH = cyx::Contract(X,H);
 
-..     XH.relabels_({"d","e","0","1"});
+..     XH.relabel_({"d","e","0","1"});
 ..     Scalar XHX = cyx::Contract(Xt,XH).item();
 ..     double E = double(XHX/XNorm);
 
 ..     //> check if converged.
 ..     if(abs(E-Elast) < CvgCrit){
-..         cout << "[Converged!]" << endl;
+..         std::cout << "[Converged!]" << std::endl;
 ..         break;
 ..     }
-..     cout << "Step: " << i << "Enr: " << Elast << endl;
+..     std::cout << "Step: " << i << "Enr: " << Elast << std::endl;
 ..     Elast = E;
 
 in the next step we perform the two-sites imaginary time evolution, using the operator (or "gate") eH we defined above:
@@ -408,7 +408,7 @@ we also performed SVD for the XeH here, this put the MPS into mixed canonical fo
 ..     XeH.permute_({"d","2","3","e"});
 
 ..     XeH.set_Rowrank(2);
-..     vector<UniTensor> out = cyx::xlinalg::Svd_truncate(XeH,chi);
+..     std::vector<UniTensor> out = cyx::xlinalg::Svd_truncate(XeH,chi);
 ..     la = out[0]; A = out[1]; B = out[2];
 ..     la.normalize_(); //normalize
 
@@ -439,7 +439,7 @@ Now we have the envolved :math:`\Gamma_A`, :math:`\Gamma_B` and :math:`\lambda_A
     :linenos:
 
     lb_inv = 1./lb
-    lb_inv.relabels_(["e","d"])
+    lb_inv.relabel_(["e","d"])
     A = cytnx.Contract(lb_inv,A)
     B = cytnx.Contract(B,lb_inv)
     # translation symmetry, exchange A and B site
@@ -453,7 +453,7 @@ Now we have the envolved :math:`\Gamma_A`, :math:`\Gamma_B` and :math:`\lambda_A
 
 ..     UniTensor lb_inv = 1./lb;
 
-..     lb_inv.relabels_({"e","d"});
+..     lb_inv.relabel_({"e","d"});
 ..     A = cyx.Contract(lb_inv,A);
 ..     B = cyx.Contract(B,lb_inv);
 
@@ -473,10 +473,10 @@ Let's put everything together in a loop for iteration:
 
     for i in range(10000):
 
-        A.relabels_(["a","0","b"])
-        B.relabels_(["c","1","d"])
-        la.relabels_(["b","c"])
-        lb.relabels_(["d","e"])
+        A.relabel_(["a","0","b"])
+        B.relabel_(["c","1","d"])
+        la.relabel_(["b","c"])
+        lb.relabel_(["d","e"])
 
         ## contract all
         X = cytnx.Contract(cytnx.Contract(A,la),cytnx.Contract(B,lb))
@@ -488,7 +488,7 @@ Let's put everything together in a loop for iteration:
         # Note that X,Xt contract will result a rank-0 tensor, which can use item() toget element
         XNorm = cytnx.Contract(X,Xt).item()
         XH = cytnx.Contract(X,H)
-        XH.relabels_(["d","e","0","1"])
+        XH.relabel_(["d","e","0","1"])
 
         XHX = cytnx.Contract(Xt,XH).item() ## rank-0
         E = XHX/XNorm
@@ -512,7 +512,7 @@ Let's put everything together in a loop for iteration:
         la.normalize_()
 
         lb_inv = 1./lb
-        lb_inv.relabels_(["e","d"])
+        lb_inv.relabel_(["e","d"])
 
         A = cytnx.Contract(lb_inv,A)
         B = cytnx.Contract(B,lb_inv)
@@ -532,10 +532,10 @@ Let's put everything together in a loop for iteration:
 
 ..     for(unsigned int i=0;i<10000;i++){
 
-..         A.relabels_({"a","0","b"});
-..         B.relabels_({"c","1","d"});
-..         la.relabels_({"b","c"});
-..         lb.relabels_({"d","e"});
+..         A.relabel_({"a","0","b"});
+..         B.relabel_({"c","1","d"});
+..         la.relabel_({"b","c"});
+..         lb.relabel_({"d","e"});
 
 
 ..         // contract all
@@ -550,16 +550,16 @@ Let's put everything together in a loop for iteration:
 ..         Scalar XNorm = cyx::Contract(X,Xt).item();
 ..         UniTensor XH = cyx::Contract(X,H);
 
-..         XH.relabels_({"d","e","0","1"});
+..         XH.relabel_({"d","e","0","1"});
 ..         Scalar XHX = cyx::Contract(Xt,XH).item();
 ..         double E = double(XHX/XNorm);
 
 ..         //> check if converged.
 ..         if(abs(E-Elast) < CvgCrit){
-..             cout << "[Converged!]" << endl;
+..             std::cout << "[Converged!]" << std::endl;
 ..             break;
 ..         }
-..         cout << "Step: " << i << "Enr: " << Elast << endl;
+..         std::cout << "Step: " << i << "Enr: " << Elast << std::endl;
 ..         Elast = E;
 
 
@@ -569,7 +569,7 @@ Let's put everything together in a loop for iteration:
 
 ..         //> Do Svd + truncate
 ..         XeH.set_rowrank(2);
-..         vector<UniTensor> out = cyx::xlinalg::Svd_truncate(XeH,chi);
+..         std::vector<UniTensor> out = cyx::xlinalg::Svd_truncate(XeH,chi);
 ..         la = out[0]; A = out[1]; B = out[2];
 ..         la.normalize_(); //normalize
 
@@ -582,7 +582,7 @@ Let's put everything together in a loop for iteration:
 ..         // again, but A' and B' are updated
 
 ..         UniTensor lb_inv = 1./lb;
-..         lb_inv.relabels_({"e","d"});
+..         lb_inv.relabel_({"e","d"});
 ..         A = cyx::Contract(lb_inv,A);
 ..         B = cyx::Contract(B,lb_inv);
 

@@ -15,7 +15,7 @@ Cytnx requires the following minimum dependencies:
 * make
 * Boost v1.53+ [check_deleted, atomicadd, intrusive_ptr]
 * openblas (or mkl, see below)
-* gcc v6+ (or icpc, see below) (recommand latest or equivalent clang on Mac/Linux with C++11 support) (required -std=c++11)
+* gcc v13+ (recommand latest or equivalent clang on Mac/Linux with C++20 support) (required -std=c++20)
 
 In addition, you might want to install the following optional dependencies if you want Cytnx to compile with features like openmp, mkl and/or CUDA support.
 
@@ -34,15 +34,11 @@ In addition, you might want to install the following optional dependencies if yo
 * Nvidia cuTensor library
 * Nvidia cuQuantum library
 
-[MAGMA]
-
-* MAGMA 2.7 currently required strict cuda version v11.8
-
 
 [Python API]
 
-* python >= 3.6
-* pybind11
+* python >= 3.10
+* pybind11 >= 3.0.0
 * python-graphviz
 * graphviz
 * numpy
@@ -73,7 +69,7 @@ There are two methods how you can set-up all the dependencies before starting th
 .. code-block:: shell
 
     $conda config --add channels conda-forge
-    $conda create --name cytnx python=3.8 _openmp_mutex=*=*_llvm
+    $conda create --name cytnx _openmp_mutex=*=*_llvm
     $conda activate cytnx
     $conda upgrade --all
 
@@ -83,21 +79,20 @@ There are two methods how you can set-up all the dependencies before starting th
 .. code-block:: shell
 
     $conda config --add channels conda-forge
-    $conda create --name cytnx python=3.8 llvm-openmp
+    $conda create --name cytnx llvm-openmp
     $conda activate cytnx
     $conda upgrade --all
 
 .. Note::
 
-    1. The python=3.8 indicates the Python version you want to use. Generally, Cytnx is tested with 3.7/3.8/3.9. You can replace this with the version you want to use.
-    2. The last line is updating all the libraries such that they are all dependent on the conda-forge channel.
+    The last line is updating all the libraries such that they are all dependent on the conda-forge channel.
 
 
 2. Install the following dependencies:
 
 .. code-block:: shell
 
-    $conda install cmake make boost libboost git compilers numpy openblas arpack pybind11 beartype
+    $conda install cmake make boost boost-cpp git compilers numpy openblas arpack pybind11 beartype arpack
 
 
 .. Note::
@@ -107,7 +102,7 @@ There are two methods how you can set-up all the dependencies before starting th
 
         .. code-block:: shell
 
-            $conda install cmake make boost libboost git compilers numpy mkl mkl-include mkl-service arpack pybind11 libblas=*=*mkl beartype
+            $conda install cmake make boost boost-cpp git compilers numpy mkl mkl-include mkl-service arpack pybind11 libblas=*=*mkl beartype arpack
 
     3. After the installation, an automated test based on gtest and benchmark can be run. This option needs to be activated in the install script. In this case, gtest needs to be installed as well:
 
@@ -137,7 +132,7 @@ There are two methods how you can set-up all the dependencies before starting th
         3. Make sure libblas=mkl (you can check using *$conda list | grep libblas*)
 
 
-1. In addition, if you want to have GPU support (compile with -DUSE_CUDA=on), then additional packages need to be installed:
+3. In addition, if you want to have GPU support (compile with -DUSE_CUDA=on), then additional packages need to be installed:
 
 .. .. code-block:: shell
 
@@ -147,6 +142,17 @@ There are two methods how you can set-up all the dependencies before starting th
 
     $conda install -c nvidia cuda
 
+If cutensor shall be used as well (compile option -DUSE_CUTENSOR=ON), then further install the following:
+
+.. code-block:: shell
+
+    $conda install -c nvidia cutensor
+
+Similarly, cuqauantum (compile option -DUSE_CUTENSOR=ON), requires:
+
+.. code-block:: shell
+
+    $conda install -c nvidia cuquantum
 
 **Option B. Install dependencies via system package manager**
 
@@ -167,16 +173,37 @@ Compiling process
 -------------------
 Once you installed all the dependencies, it is time to start building the Cytnx source code.
 
-**Option A. Compiling with script**
+**Option A. Using cmake preset**
 
-Starting from v0.7.6a, Cytnx provides a shell script **Install.sh**, which contains all the cmake arguments as a check list. To install, edit the script, un-comment and modify custom parameters in the corresponding lines. Then, simply execute this script:
+We support the ``cmake-presets`` tool for building the library starting from version
+v1.1.0. You can find the configuration file in ``CMakePresets.json``. For example,
+if you choose the ``openblas-cpu`` preset, use the following command to build:
+
 
 .. code-block:: shell
 
-    $sh Install.sh
+    $cmake --preset openblas-cpu
+    $cmake --build --preset openblas-cpu
+.. note::
 
+   If you are using Visual Studio Code, you can also take advantage of the
+   *CMake Tools* extension, which provides built-in support for selecting and
+   running CMake presets directly from the editor.
+
+
+.. _option-b-cmake-install:
 
 **Option B. Using cmake install**
+
+.. note::
+
+    Use Option B when you need a bare CMake install of the **C++** library
+    (e.g. to link other CMake projects against ``libcytnx`` from a system
+    prefix). If you only want the **Python** API, install via pip instead
+    -- see *Option C* below. ``cmake --install`` no longer copies the
+    ``cytnx/`` Python sources into the install prefix; that path is
+    handled by pip + scikit-build-core to avoid producing two competing
+    copies of the package.
 
 Please see the following steps for the standard cmake compiling process and all the compiling options:
 
@@ -185,7 +212,7 @@ Please see the following steps for the standard cmake compiling process and all 
 
 .. code-block:: shell
 
-    $make build
+    $mkdir build
     $cd build
 
 2. Use cmake to automatically generate compiling files:
@@ -199,11 +226,9 @@ The following are the available compiling option flags that you can specify in *
 +------------------------+-------------------+------------------------------------+
 |       options          | default           |          description               |
 +------------------------+-------------------+------------------------------------+
-| -DCMAME_INSTALL_PREFIX | /usr/local/cytnx  | Install destination of the library |
+| -DCMAKE_INSTALL_PREFIX | /usr/local/cytnx  | Install destination of the library |
 +------------------------+-------------------+------------------------------------+
 | -DBUILD_PYTHON         |   ON              | Compile and install Python API     |
-+------------------------+-------------------+------------------------------------+
-| -DUSE_ICPC             |   OFF             | Compile using intel icpc compiler  |
 +------------------------+-------------------+------------------------------------+
 | -DUSE_MKL              |   OFF             | Compile Cytnx with intel MKL lib.  |
 |                        |                   | If =off, default link to openblas  |
@@ -241,21 +266,53 @@ Additional options for HPTT if -DUSE_HPTT=on:
     $make install
 
 
+.. _option-c-pip-install:
+
+**Option C. Install the Python API via pip (recommended for Python users)**
+
+If you only need to use Cytnx from Python, the simplest path is to let
+``pip`` drive the build through scikit-build-core. From the repository
+root:
+
+.. code-block:: shell
+
+    $ pip install .
+
+or, for development (rebuilds incrementally and lets ``import cytnx``
+resolve back to the source tree):
+
+.. code-block:: shell
+
+    $ pip install --editable .
+
+This installs ``cytnx`` into your active Python environment as a normal
+package, so ``import cytnx`` works without any ``sys.path`` manipulation.
+The same dependencies described above (compilers, BLAS/LAPACK, etc.)
+still need to be present; ``pip`` handles only the Python side.
+
+
 
 Using Python API after self-build install
 -------------------------------------------
-To use the Python API after self-build, you need to add the path where you installed Cytnx before importing it.
-The simplest (and most flexible) way to do that is to add it into sys.path right at the beginning of your code.
 
-In the following, we will use **CYTNX_ROOT** (capital letters) to represent the path where you installed Cytnx. You should replace it with the path where Cytnx is installed.
+If you used **Option C** (``pip install .`` or ``pip install --editable .``),
+Cytnx is already importable -- ``import cytnx`` just works inside the
+Python environment where you ran ``pip``. Skip to the example below.
+
+If you used **Option A** (``Install.sh``) or **Option B** (bare CMake
+install), the install prefix contains only the compiled extension and
+its support files, not the ``cytnx/`` Python sources, so you cannot
+``import cytnx`` from there directly. Re-run ``pip install --editable .``
+from the repository root to make the Python API importable; the
+already-compiled artifacts will be reused.
+
+Once ``cytnx`` is importable in your Python environment:
 
 * In Python:
 
 .. code-block:: python
     :linenos:
 
-    import sys
-    sys.path.insert(0,CYTNX_ROOT)
     import cytnx
 
     A = cytnx.ones(4)
@@ -272,25 +329,102 @@ Output>>
     [1.00000e+00 1.00000e+00 1.00000e+00 1.00000e+00 ]
 
 
-Using C++ API after self-build install
-------------------------------------------
-In the case that Cytnx is installed locally from binary build, not from anaconda, one can use the following lines to extract the linking and compiling variables:
+Using the C++ API after a self-build install
+------------------------------------------------
+Cytnx no longer exposes ``__cpp_include__``/``__cpp_lib__`` Python attributes to introspect the C++ headers and library paths -- pip and conda installs don't carry those files at all (see :ref:`Option C <option-c-pip-install>` above). To compile your own C++ code against Cytnx, use :ref:`Option B (bare CMake install) <option-b-cmake-install>` and consume the installed package the standard CMake way:
+
+.. code-block:: cmake
+
+    find_package(Cytnx CONFIG REQUIRED PATHS ${CYTNX_ROOT})
+    target_link_libraries(your_target PRIVATE Cytnx::cytnx)
+
+where ``CYTNX_ROOT`` is the ``-DCMAKE_INSTALL_PREFIX`` used for the :ref:`Option B <option-b-cmake-install>` install. ``tests/downstream_find_package/`` in the Cytnx repository is a minimal example of a project consuming Cytnx this way.
+
+
+Build troubleshooting
+*************************************
+
+CUDA device link fails with ``elfLink linker library load error``
+-------------------------------------------------------------------------------------
+
+**Symptom.** A CUDA-enabled build (``-DUSE_CUDA=ON``) configures successfully,
+but the CUDA *device link* step aborts with::
+
+    nvlink fatal   : elfLink linker library load error
+
+On non-Apple builds Cytnx turns on interprocedural optimization
+(``CMAKE_INTERPROCEDURAL_OPTIMIZATION``) which, together with CUDA separable
+compilation, enables CUDA *device* link-time optimization (``nvcc -dlto``). The
+device link step then asks ``nvlink`` to load the NVVM library, and the error
+above means it could not.
+
+**Cause.** This is *not* caused by the empty ``libpthread.a`` / ``librt.a`` /
+``libdl.a`` stub archives that glibc 2.34+ ships -- those are tolerated by
+``nvlink``. It is a layout problem specific to the Debian/Ubuntu
+``nvidia-cuda-toolkit`` apt package. That package installs ``libnvvm.so`` into
+the multiarch directory ``/usr/lib/x86_64-linux-gnu/`` but does not place it
+under the toolkit's ``lib64`` directory, which is where ``nvcc`` tells
+``nvlink`` to look. ``nvcc`` passes ``-nvvmpath=/usr/lib/nvidia-cuda-toolkit``,
+so ``nvlink`` tries to open ``/usr/lib/nvidia-cuda-toolkit/lib64/libnvvm.so``
+and finds nothing. Regular (non-LTO) device linking does not load NVVM, which is
+why the failure appears only once device LTO is enabled.
+
+**Fix (recommended): use a complete CUDA toolkit.** Install CUDA from conda or
+NVIDIA's official installer instead of the distribution's
+``nvidia-cuda-toolkit`` package, and make sure its ``nvcc`` is first on
+``PATH``:
 
 .. code-block:: shell
 
-    CYTNX_INC := $(shell python -c "exec(\"import sys\nsys.path.append(\'$(CYTNX_ROOT)\')\nimport cytnx\nprint(cytnx.__cpp_include__)\")")
-    CYTNX_LDFLAGS := $(shell python -c "exec(\"import sys\nsys.path.append(\'$(CYTNX_ROOT)\')\nimport cytnx\nprint(cytnx.__cpp_linkflags__)\")")
-    CYTNX_LIB := $(shell python -c "exec(\"import sys\nsys.path.append(\'$(CYTNX_ROOT)\')\nimport cytnx\nprint(cytnx.__cpp_lib__)\")")/libcytnx.a
-    CYTNX_CXXFLAGS := $(shell python -c "exec(\"import sys\nsys.path.append(\'$(CYTNX_ROOT)\')\nimport cytnx\nprint(cytnx.__cpp_flags__)\")")
+    $conda install -c nvidia cuda
 
-.. Note::
+A toolkit laid out this way keeps ``libnvvm.so`` under ``nvvm/lib64`` where
+``nvlink`` expects it, so device LTO works with no further action. This is also
+the layout the CUDA build presets assume.
 
-    CYTNX_ROOT is the path where Cytnx is installed from binary build.
+**Workaround: keep the apt package and add the missing path.** If you must build
+against the distribution package, create the directory ``nvlink`` searches and
+symlink the packaged ``libnvvm`` library into it:
 
+.. code-block:: shell
+
+    $libnvvm_src=$(ls -1 /usr/lib/x86_64-linux-gnu/libnvvm.so* | sort -V | tail -1)
+    $sudo mkdir -p /usr/lib/nvidia-cuda-toolkit/lib64
+    $sudo ln -s "$libnvvm_src" /usr/lib/nvidia-cuda-toolkit/lib64/libnvvm.so
+
+The ``ls … | sort -V | tail -1`` picks the highest-version file present
+(``libnvvm.so.4``, ``libnvvm.so.4.0.0``, or an unversioned ``libnvvm.so``),
+so the command works regardless of whether the development symlink was installed.
+Then re-run the build. On non-x86_64 hosts the multiarch directory differs;
+locate the real library first with ``find /usr -name 'libnvvm.so*'`` and adjust
+``libnvvm_src`` accordingly.
+
+**Alternative: disable device LTO.** If changing the toolkit layout is not
+practical, configure with ``-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF`` to skip
+device LTO entirely:
+
+.. code-block:: shell
+
+    $cmake --preset openblas-cuda -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF
+
+The build will complete without link-time optimizations, which trades a small
+runtime performance cost for compatibility with the unmodified apt package.
+
+
+Check Cytnx version
+*************************************
+The current version of the library can be printed by:
+
+* In Python:
+
+.. code-block:: python
+    :linenos:
+
+    print("Cytnx version = ", cytnx.__version__)
 
 Generate API documentation
 *************************************
-An API documentation can be generated from the source code of Cytnx by using doxygen. The documentation is accessible online at <https://kaihsinwu.gitlab.io/cytnx_api/>. To create it locally, make sure that doxygen is installed:
+An API documentation can be generated from the source code of Cytnx by using doxygen. The generated documentation is accessible online as the `API reference <api/index.html>`__. To create it locally, make sure that doxygen is installed:
 
 .. code-block:: shell
 

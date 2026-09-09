@@ -4,20 +4,16 @@
 #include "linalg.hpp"
 #include "utils/is.hpp"
 #include "Type.hpp"
-using namespace std;
 
 namespace cytnx {
 
   //-----------------------------------------------
-  void Tensor_impl::Init(const std::vector<cytnx_uint64> &shape, const unsigned int &dtype,
-                         int device, const bool &init_zero) {
+  void Tensor_impl::Init(const std::vector<cytnx_uint64> &shape, unsigned int dtype, int device,
+                         bool init_zero) {
     // check:
     cytnx_error_msg(dtype >= N_Type, "%s", "[ERROR] invalid argument: dtype");
-    cytnx_error_msg(shape.size() == 0, "%s",
-                    "[ERROR] invalid argument: shape. Must at least have one element.");
     cytnx_uint64 Nelem = 1;
     for (int i = 0; i < shape.size(); i++) {
-      cytnx_error_msg(shape[i] == 0, "%s", "[ERROR] shape cannot have 0 dimension in any rank.");
       Nelem *= shape[i];
     }
     // this->_storage = __SII.USIInit[dtype]();
@@ -26,11 +22,10 @@ namespace cytnx {
     this->_mapper = vec_range(shape.size());
     this->_invmapper = this->_mapper;
     this->_contiguous = true;
-    // cout << shape << endl;
   }
   void Tensor_impl::Init(const Storage &in) {
     cytnx_error_msg(in.dtype() == Type.Void,
-                    "[ERROR] cannot init Tensor using un-initialized Storage%s", "\n");
+                    "[ERROR] Cannot init Tensor using un-initialized Storage%s", "\n");
     this->_storage = in;
     this->_shape.clear();
     this->_shape.push_back(in.size());
@@ -56,16 +51,12 @@ namespace cytnx {
     std::vector<cytnx_uint64> new_shape(this->_shape.size());
     std::vector<cytnx_uint64> new_idxmap(this->_shape.size());
 
-    // for(int i=0;i<this->_shape.size();i++)
-    //     std::cout << this->_mapper[i] << " " << this->_invmapper[i] << std::endl;
-
     boost::intrusive_ptr<Tensor_impl> out(new Tensor_impl());
 
     for (cytnx_uint32 i = 0; i < rnks.size(); i++) {
       if (rnks[i] >= rnks.size()) {
-        cytnx_error_msg(1, "%s", "reshape a tensor with invalid rank index.");
+        cytnx_error_msg(true, "%s", "reshape a tensor with invalid rank index.");
       }
-      // std::cout << this->_mapper[rnks[i]] << " " << i << std::endl;
       new_idxmap[this->_mapper[rnks[i]]] = i;
       new_fwdmap[i] = this->_mapper[rnks[i]];
       new_shape[i] = this->_shape[rnks[i]];
@@ -117,14 +108,10 @@ namespace cytnx {
     std::vector<cytnx_uint64> new_shape(this->_shape.size());
     std::vector<cytnx_uint64> new_idxmap(this->_shape.size());
 
-    // for(int i=0;i<this->_shape.size();i++)
-    //     std::cout << this->_mapper[i] << " " << this->_invmapper[i] << std::endl;
-
     for (cytnx_uint32 i = 0; i < rnks.size(); i++) {
       if (rnks[i] >= rnks.size()) {
-        cytnx_error_msg(1, "%s", "reshape a tensor with invalid rank index.");
+        cytnx_error_msg(true, "%s", "reshape a tensor with invalid rank index.");
       }
-      // std::cout << this->_mapper[rnks[i]] << " " << i << std::endl;
       // new_idxmap[this->_mapper[rnks[i]]] = i;
       this->_invmapper[this->_mapper[rnks[i]]] = i;
       new_fwdmap[i] = this->_mapper[rnks[i]];
@@ -158,34 +145,27 @@ namespace cytnx {
   // shadow new:
   //
 
-  boost::intrusive_ptr<Tensor_impl> Tensor_impl::get(
-    const std::vector<cytnx::Accessor> &accessors) {
+  boost::intrusive_ptr<Tensor_impl> Tensor_impl::get(const std::vector<cytnx::Accessor> &accessors,
+                                                     std::vector<cytnx_int64> &removed) {
     cytnx_error_msg(accessors.size() > this->_shape.size(), "%s",
                     "The input indexes rank is out of range! (>Tensor's rank).");
+
+    if (this->_shape.empty()) {
+      cytnx_error_msg(this->dtype() == Type.Void,
+                      "[ERROR] try to getitem from an uninitialized Tensor%s", "\n");
+      return this->clone();
+    }
 
     std::vector<cytnx::Accessor> acc = accessors;
     for (int i = 0; i < this->_shape.size() - accessors.size(); i++) {
       acc.push_back(Accessor::all());
     }
 
-    /*
-    cout << "acc type bef" << endl;
-    for(int i=0;i<acc.size();i++){
-        cout << acc[i].type() << " ";
-    }
-    */
     acc = vec_map(acc, this->_invmapper);  // contiguous.
-    /*
-    cout << "acc type aft" << endl;
-    for(int i=0;i<acc.size();i++){
-        cout << acc[i].type() << " ";
-    }
-    */
+    const std::vector<cytnx::Accessor> full_acc = acc;
 
     //[1] curr_shape:
     auto curr_shape = vec_map(this->_shape, this->_invmapper);
-    // cout << "curr_shape" << endl;
-    // cout << curr_shape << endl;
 
     //[2] from back to front, check until last all:
     cytnx_uint64 Nunit = 1;
@@ -199,12 +179,8 @@ namespace cytnx {
         break;
       }
     }
-    // cout << "tmpidx" << tmpidx << endl;
-    // cout << "Nunit" << Nunit << endl;
-    // cout << acc.size() << endl;
 
     // acc-> locators
-
     std::vector<cytnx_uint64> get_shape(acc.size());
     std::vector<std::vector<cytnx_uint64>> locators(acc.size());
     for (cytnx_uint32 i = 0; i < acc.size(); i++) {
@@ -212,8 +188,6 @@ namespace cytnx {
                       "[ERROR] Tensor cannot accept accessor with qnum list.%s", "\n");
       acc[i].get_len_pos(curr_shape[i], get_shape[i], locators[i]);
     }
-    // cout << "get_shape" << endl;
-    // cout << get_shape << endl;
 
     // create Tensor:
     for (cytnx_uint64 i = 0; i < tmpidx; i++) {
@@ -221,51 +195,33 @@ namespace cytnx {
     }
     boost::intrusive_ptr<Tensor_impl> out(new Tensor_impl());
     out->Init(get_shape, this->dtype(), this->device());
-    // cout << get_shape << endl;
-
-    if (locators.size() == 0) {
-      locators.resize(1);
-      locators[0].push_back(0);
-    }
 
     // call storage
-    this->storage()._impl->GetElem_byShape_v2(out->storage()._impl, curr_shape, locators, Nunit);
+    if (out->storage().size() != 0) {
+      this->storage()._impl->GetElem_byShape_v2(out->storage()._impl, curr_shape, locators, Nunit);
+    }
 
     // permute back:
     std::vector<cytnx_int64> new_mapper(this->_mapper.begin(), this->_mapper.end());
     std::vector<cytnx_int64> new_shape;
-    std::vector<cytnx_int32> remove_id;
+    // std::vector<cytnx_int64> removed;
     for (unsigned int i = 0; i < out->_shape.size(); i++) {
-      if (out->shape()[i] == 1 && (acc[i].type() == Accessor::Singl))
-        remove_id.push_back(this->_mapper[this->_invmapper[i]]);
+      if (out->shape()[i] == 1 && (full_acc[i].type() == Accessor::Singl))
+        removed.push_back(this->_mapper[this->_invmapper[i]]);
       else
         new_shape.push_back(out->shape()[i]);
     }
 
-    // cout << "mapper" << endl;
-    // cout << new_mapper << endl;
-    // cout << "inv_mapper" << endl;
-    // cout << this->_invmapper << endl;
-
-    // cout << "remove_id" << endl;
-    // cout << remove_id << endl;
-    // cout << "out shape raw" << endl;
-    // cout << out->shape() << endl;
-
-    // cout << "perm" << endl;
-    // cout << perm << endl;
-    // cout << new_shape << endl;
-    if (new_shape.size()) {  // exclude the case where only single element exists!
-
+    if (new_shape.size()) {
       out->reshape_(new_shape);  // remove size-1 axis
 
       std::vector<cytnx_uint64> perm;
       for (unsigned int i = 0; i < new_mapper.size(); i++) {
         perm.push_back(new_mapper[i]);
-        for (unsigned int j = 0; j < remove_id.size(); j++) {
-          if (new_mapper[i] > remove_id[j])
+        for (unsigned int j = 0; j < removed.size(); j++) {
+          if (new_mapper[i] > removed[j])
             perm.back() -= 1;
-          else if (new_mapper[i] == remove_id[j]) {
+          else if (new_mapper[i] == removed[j]) {
             perm.pop_back();
             break;
           }
@@ -273,7 +229,7 @@ namespace cytnx {
       }
       out->permute_(perm);
     } else {
-      out->reshape_({1});  // if it is only one element.
+      out->reshape_({});
     }
 
     return out;
@@ -284,34 +240,39 @@ namespace cytnx {
     cytnx_error_msg(accessors.size() > this->_shape.size(), "%s",
                     "The input indexes rank is out of range! (>Tensor's rank).");
 
+    if (this->_shape.empty()) {
+      cytnx_error_msg(this->dtype() == Type.Void,
+                      "[ERROR] try to getitem from an uninitialized Tensor%s", "\n");
+      return this->clone();
+    }
+
     std::vector<cytnx::Accessor> acc = accessors;
     for (int i = 0; i < this->_shape.size() - accessors.size(); i++) {
       acc.push_back(Accessor::all());
     }
 
-    vector<cytnx_uint64> get_shape(acc.size());
+    std::vector<cytnx_uint64> get_shape(acc.size());
 
-    // vector<cytnx_uint64> new_shape;
+    // std::vector<cytnx_uint64> new_shape;
     std::vector<std::vector<cytnx_uint64>> locators(this->_shape.size());
     for (cytnx_uint32 i = 0; i < acc.size(); i++) {
       acc[i].get_len_pos(this->_shape[i], get_shape[i], locators[i]);
-      // std::cout << this->_shape[i] << " " << get_shape[i] << "|";
-      // for(int j=0;j<locators[i].size();j++) std::cout << locators[i][j] << " ";
-      // std::cout << std::endl;
     }
 
     boost::intrusive_ptr<Tensor_impl> out(new Tensor_impl());
     out->Init(get_shape, this->dtype(), this->device());
 
-    this->storage()._impl->GetElem_byShape(out->storage()._impl, this->shape(), this->_mapper,
-                                           get_shape, locators);
+    if (out->storage().size() != 0) {
+      this->storage()._impl->GetElem_byShape(out->storage()._impl, this->shape(), this->_mapper,
+                                             get_shape, locators);
+    }
 
-    vector<cytnx_int64> new_shape;
+    std::vector<cytnx_int64> new_shape;
     for (cytnx_uint32 i = 0; i < acc.size(); i++)
       if (get_shape[i] != 1) new_shape.push_back(get_shape[i]);
 
     if (new_shape.size() == 0)
-      out->reshape_({1});
+      out->reshape_({});
     else
       out->reshape_(new_shape);
     return out;
@@ -319,17 +280,29 @@ namespace cytnx {
 
   void Tensor_impl::set(const std::vector<cytnx::Accessor> &accessors,
                         const boost::intrusive_ptr<Tensor_impl> &rhs) {
-    // cout << "calling set" << endl;
     cytnx_error_msg(accessors.size() > this->_shape.size(), "%s",
                     "The input indexes rank is out of range! (>Tensor's rank).");
 
-    vector<cytnx::Accessor> acc = accessors;
+    if (this->_shape.empty()) {
+      cytnx_error_msg(this->dtype() == Type.Void,
+                      "[ERROR] try to setelem to an uninitialized Tensor%s", "\n");
+      cytnx_error_msg(rhs->storage().size() != 1, "[ERROR][Tensor.set_elems]%s",
+                      "inconsistent shape");
+      const std::vector<cytnx_uint64> scalar_shape = {1};
+      const std::vector<std::vector<cytnx_uint64>> scalar_locators = {{0}};
+      this->storage()._impl->SetElem_byShape_v2(rhs->storage()._impl, scalar_shape, scalar_locators,
+                                                1, true);
+      return;
+    }
+
+    std::vector<cytnx::Accessor> acc = accessors;
     for (int i = 0; i < this->_shape.size() - accessors.size(); i++) {
       acc.push_back(Accessor::all());
     }
 
-    // vector<cytnx_uint64> get_shape(acc.size());
+    // std::vector<cytnx_uint64> get_shape(acc.size());
     acc = vec_map(acc, this->_invmapper);  // contiguous.
+    const std::vector<cytnx::Accessor> full_acc = acc;
 
     //[1] curr_shape:
     auto curr_shape = vec_map(this->_shape, this->_invmapper);
@@ -355,56 +328,54 @@ namespace cytnx {
       acc[i].get_len_pos(curr_shape[i], get_shape[i], locators[i]);
     }
 
-    /// checking if its scalar assign!
+    // Any one-element Tensor can be broadcast for assignment. is_scalar() remains reserved for
+    // true rank-0 Tensors.
     if (rhs->storage().size() == 1) {
+      if (this->storage().size() == 0) return;
       this->storage()._impl->SetElem_byShape_v2(rhs->storage()._impl, curr_shape, locators, Nunit,
                                                 true);
-      // std::cout << "Scalar" << endl;
-
     } else {
       for (cytnx_uint64 i = 0; i < tmpidx; i++) {
         get_shape.push_back(curr_shape[acc.size() + i]);
       }
 
-      // std::cout << get_shape << endl;
-
       // permute input to currect pos
       std::vector<cytnx_int64> new_mapper(this->_mapper.begin(), this->_mapper.end());
       std::vector<cytnx_uint64> new_shape;
-      std::vector<cytnx_int32> remove_id;
+      std::vector<cytnx_int64> removed;
       for (unsigned int i = 0; i < get_shape.size(); i++) {
-        if (acc[i].type() == Accessor::Singl)
-          remove_id.push_back(this->_mapper[this->_invmapper[i]]);
+        if (full_acc[i].type() == Accessor::Singl)
+          removed.push_back(this->_mapper[this->_invmapper[i]]);
         else
           new_shape.push_back(get_shape[i]);
       }
-
-      if (new_shape.size() == 0) new_shape.push_back(1);
 
       // use current size to infer rhs permutation.
       std::vector<cytnx_uint64> perm;
       for (unsigned int i = 0; i < new_mapper.size(); i++) {
         perm.push_back(new_mapper[i]);
 
-        for (unsigned int j = 0; j < remove_id.size(); j++) {
-          if (new_mapper[i] > remove_id[j])
+        for (unsigned int j = 0; j < removed.size(); j++) {
+          if (new_mapper[i] > removed[j])
             perm.back() -= 1;
-          else if (new_mapper[i] == remove_id[j]) {
+          else if (new_mapper[i] == removed[j]) {
             perm.pop_back();
             break;
           }
         }
       }
 
-      std::vector<cytnx_uint64> iperm(perm.size());
-      for (unsigned int i = 0; i < iperm.size(); i++) iperm[perm[i]] = i;
-
-      // std::cout << new_shape << endl;
       boost::intrusive_ptr<Tensor_impl> tmp;
-      // std::cout << iperm << std::endl;
-      tmp = rhs->permute(iperm)->contiguous();
+      if (perm.empty()) {
+        tmp = rhs->contiguous();
+      } else {
+        std::vector<cytnx_uint64> iperm(perm.size());
+        for (unsigned int i = 0; i < iperm.size(); i++) iperm[perm[i]] = i;
+        tmp = rhs->permute(iperm)->contiguous();
+      }
       cytnx_error_msg(new_shape != tmp->shape(), "[ERROR][Tensor.set_elems]%s",
                       "inconsistent shape");
+      if (this->storage().size() == 0) return;
       this->storage()._impl->SetElem_byShape_v2(tmp->storage()._impl, curr_shape, locators, Nunit,
                                                 false);
     }
@@ -415,6 +386,19 @@ namespace cytnx {
     cytnx_error_msg(accessors.size() > this->_shape.size(), "%s",
                     "The input indexes rank is out of range! (>Tensor's rank).");
 
+    if (this->_shape.empty()) {
+      cytnx_error_msg(this->dtype() == Type.Void,
+                      "[ERROR] try to setelem to an uninitialized Tensor%s", "\n");
+      Scalar c = rc;
+
+      Storage tmp(1, c.dtype(), this->device());
+      tmp.set_item(0, rc);
+      const std::vector<cytnx_uint64> scalar_shape = {1};
+      const std::vector<std::vector<cytnx_uint64>> scalar_locators = {{0}};
+      this->storage()._impl->SetElem_byShape_v2(tmp._impl, scalar_shape, scalar_locators, 1, true);
+      return;
+    }
+
     std::vector<cytnx::Accessor> acc = accessors;
     for (int i = 0; i < this->_shape.size() - accessors.size(); i++) {
       acc.push_back(Accessor::all());
@@ -437,9 +421,6 @@ namespace cytnx {
         break;
       }
     }
-    // cout << "tmpidx" << tmpidx << endl;
-    // cout << "Nunit" << Nunit << endl;
-    // cout << acc.size() << endl;
 
     // acc-> locators
 
@@ -450,8 +431,8 @@ namespace cytnx {
                       "[ERROR] Tensor cannot accept accessor with qnum list.%s", "\n");
       acc[i].get_len_pos(curr_shape[i], get_shape[i], locators[i]);
     }
-    // cout << "get_shape" << endl;
-    // cout << get_shape << endl;
+
+    if (this->storage().size() == 0) return;
 
     // call storage
     Scalar c = rc;

@@ -8,11 +8,12 @@
 #include "backend/Scalar.hpp"
 #include "backend/Storage.hpp"
 #include "linalg_internal_cpu/Abs_internal.hpp"
-#include "linalg_internal_cpu/Arithmetic_internal.hpp"
-#include "linalg_internal_cpu/Axpy_internal.hpp"
+#include "linalg_internal_cpu/Add_internal.hpp"
 #include "linalg_internal_cpu/Conj_inplace_internal.hpp"
+#include "linalg_internal_cpu/Cpr_internal.hpp"
 #include "linalg_internal_cpu/Det_internal.hpp"
 #include "linalg_internal_cpu/Diag_internal.hpp"
+#include "linalg_internal_cpu/Div_internal.hpp"
 #include "linalg_internal_cpu/Eig_internal.hpp"
 #include "linalg_internal_cpu/Eigh_internal.hpp"
 #include "linalg_internal_cpu/Exp_internal.hpp"
@@ -27,21 +28,27 @@
 #include "linalg_internal_cpu/Matmul_internal.hpp"
 #include "linalg_internal_cpu/Matvec_internal.hpp"
 #include "linalg_internal_cpu/MaxMin_internal.hpp"
+#include "linalg_internal_cpu/Mod_internal.hpp"
+#include "linalg_internal_cpu/Mul_internal.hpp"
 #include "linalg_internal_cpu/Norm_internal.hpp"
-#include "linalg_internal_cpu/Outer_internal.hpp"
 #include "linalg_internal_cpu/Pow_internal.hpp"
 #include "linalg_internal_cpu/QR_internal.hpp"
 #include "linalg_internal_cpu/Sdd_internal.hpp"
+#include "linalg_internal_cpu/Sub_internal.hpp"
 #include "linalg_internal_cpu/Sum_internal.hpp"
 #include "linalg_internal_cpu/Trace_internal.hpp"
 #include "linalg_internal_cpu/Tridiag_internal.hpp"
 #include "linalg_internal_cpu/Vectordot_internal.hpp"
-#include "linalg_internal_cpu/iArithmetic_internal.hpp"
 #include "linalg_internal_cpu/memcpyTruncation.hpp"
 
 #ifdef UNI_GPU
   #include "linalg_internal_gpu/cuAbs_internal.hpp"
-  #include "linalg_internal_gpu/cuArithmetic_internal.hpp"
+  #include "linalg_internal_gpu/cuAdd_internal.hpp"
+  #include "linalg_internal_gpu/cuSub_internal.hpp"
+  #include "linalg_internal_gpu/cuMul_internal.hpp"
+  #include "linalg_internal_gpu/cuDiv_internal.hpp"
+  #include "linalg_internal_gpu/cuMod_internal.hpp"
+  #include "linalg_internal_gpu/cuCpr_internal.hpp"
   #include "linalg_internal_gpu/cuConj_inplace_internal.hpp"
   #include "linalg_internal_gpu/cuDet_internal.hpp"
   #include "linalg_internal_gpu/cuDiag_internal.hpp"
@@ -58,9 +65,9 @@
   #include "linalg_internal_gpu/cuMatvec_internal.hpp"
   #include "linalg_internal_gpu/cuMaxMin_internal.hpp"
   #include "linalg_internal_gpu/cuNorm_internal.hpp"
-  #include "linalg_internal_gpu/cuOuter_internal.hpp"
   #include "linalg_internal_gpu/cuPow_internal.hpp"
   #include "linalg_internal_gpu/cuSum_internal.hpp"
+  #include "linalg_internal_gpu/cuTrace_internal.hpp"
   #include "linalg_internal_gpu/cuSvd_internal.hpp"
   #include "linalg_internal_gpu/cuVectordot_internal.hpp"
   #include "linalg_internal_gpu/cudaMemcpyTruncation.hpp"
@@ -80,14 +87,6 @@ namespace cytnx {
     typedef void (*Normfunc_oii)(void *, const boost::intrusive_ptr<Storage_base> &);
     typedef void (*Detfunc_oii)(void *, const boost::intrusive_ptr<Storage_base> &,
                                 const cytnx_uint64 &);
-    typedef void (*Arithmeticfunc_oii)(
-      boost::intrusive_ptr<Storage_base> &, boost::intrusive_ptr<Storage_base> &,
-      boost::intrusive_ptr<Storage_base> &, const unsigned long long &len,
-      const std::vector<cytnx_uint64> &shape, const std::vector<cytnx_uint64> &invmapper_L,
-      const std::vector<cytnx_uint64> &invmapper_R, const char &type);
-
-    typedef void (*axpy_oii)(const boost::intrusive_ptr<Storage_base> &,
-                             boost::intrusive_ptr<Storage_base> &, const Scalar &);
     typedef void (*ger_oii)(boost::intrusive_ptr<Storage_base> &,
                             const boost::intrusive_ptr<Storage_base> &,
                             const boost::intrusive_ptr<Storage_base> &, const Scalar &);
@@ -139,10 +138,6 @@ namespace cytnx {
                                    const boost::intrusive_ptr<Storage_base> &,
                                    const boost::intrusive_ptr<Storage_base> &, const cytnx_int64 &,
                                    const cytnx_int64 &);
-    typedef void (*Outerfunc_oii)(boost::intrusive_ptr<Storage_base> &,
-                                  const boost::intrusive_ptr<Storage_base> &,
-                                  const boost::intrusive_ptr<Storage_base> &, const cytnx_uint64 &,
-                                  const cytnx_uint64 &);
     typedef void (*Vectordotfunc_oii)(boost::intrusive_ptr<Storage_base> &,
                                       const boost::intrusive_ptr<Storage_base> &,
                                       const boost::intrusive_ptr<Storage_base> &,
@@ -173,30 +168,13 @@ namespace cytnx {
     typedef void (*Sumfunc_oii)(boost::intrusive_ptr<Storage_base> &,
                                 const boost::intrusive_ptr<Storage_base> &, const cytnx_uint64 &);
 
-    typedef void (*Tracefunc_oii)(const bool &, Tensor &, const Tensor &, const cytnx_uint64 &,
-                                  const int &, const cytnx_uint64 &,
-                                  const std::vector<cytnx_uint64> &,
-                                  const std::vector<cytnx_uint64> &,
-                                  const std::vector<cytnx_int64> &, const cytnx_uint64 &,
-                                  const cytnx_uint64 &);
+    typedef Tensor (*Tracefunc_oii)(const Tensor &, cytnx_uint64, cytnx_uint64);
 
     typedef void (*Tensordotfunc_oii)(Tensor &out, const Tensor &Lin, const Tensor &Rin,
                                       const std::vector<cytnx_uint64> &idxl,
                                       const std::vector<cytnx_uint64> &idxr);
 
-    typedef void (*memcpyTruncation_oii)(Tensor &U, Tensor &vT, Tensor &S, Tensor &terr,
-                                         const cytnx_uint64 &keepdim, const double &err,
-                                         const bool &is_U, const bool &is_vT,
-                                         const unsigned int &return_err,
-                                         const unsigned int &mindim);
-
 #ifdef UNI_GPU
-
-    typedef void (*cudaMemcpyTruncation_oii)(Tensor &U, Tensor &vT, Tensor &S, Tensor &terr,
-                                             const cytnx_uint64 &keepdim, const double &err,
-                                             const bool &is_U, const bool &is_vT,
-                                             const unsigned int &return_err,
-                                             const unsigned int &mindim);
 
   #ifdef UNI_CUQUANTUM
     typedef void (*cuQuantumGeSvd_oii)(const Tensor &Tin, const cytnx_uint64 &keepdim,
@@ -212,8 +190,6 @@ namespace cytnx {
 #endif
     class linalg_internal_interface {
      public:
-      std::vector<std::vector<Arithmeticfunc_oii>> Ari_ii;
-      std::vector<std::vector<Arithmeticfunc_oii>> iAri_ii;
       std::vector<Svdfunc_oii> Sdd_ii;
       std::vector<Svdfunc_oii> Gesvd_ii;
       std::vector<Eighfunc_oii> Eigh_ii;
@@ -226,10 +202,8 @@ namespace cytnx {
       std::vector<Diagfunc_oii> Diag_ii;
       std::vector<Matmulfunc_oii> Matmul_ii;
       std::vector<Gemmfunc_oii> Gemm_ii;
-      std::vector<Gemm_Batchfunc_oii> Gemm_Batch_ii;
       std::vector<Matmul_dgfunc_oii> Matmul_dg_ii;
       std::vector<Matvecfunc_oii> Matvec_ii;
-      std::vector<std::vector<Outerfunc_oii>> Outer_ii;
       std::vector<Vectordotfunc_oii> Vd_ii;
       std::vector<Tdfunc_oii> Td_ii;
       std::vector<Normfunc_oii> Norm_ii;
@@ -241,19 +215,13 @@ namespace cytnx {
       std::vector<Lstsqfunc_oii> Lstsq_ii;
       std::vector<Tracefunc_oii> Trace_ii;
 
-      std::vector<axpy_oii> axpy_ii;
       std::vector<ger_oii> ger_ii;
 
-      std::vector<memcpyTruncation_oii> memcpyTruncation_ii;
-
 #ifdef UNI_GPU
-      std::vector<std::vector<Arithmeticfunc_oii>> cuAri_ii;
       std::vector<Svdfunc_oii> cuSvd_ii;
       std::vector<Svdfunc_oii> cuGeSvd_ii;
       std::vector<InvMinplacefunc_oii> cuInvM_inplace_ii;
       std::vector<Invinplacefunc_oii> cuInv_inplace_ii;
-      std::vector<Conjinplacefunc_oii> cuConj_inplace_ii;
-      std::vector<Expfunc_oii> cuExp_ii;
       std::vector<Diagfunc_oii> cuDiag_ii;
       std::vector<Eighfunc_oii> cuEigh_ii;
       std::vector<Matmulfunc_oii> cuMatmul_ii;
@@ -261,18 +229,14 @@ namespace cytnx {
       std::vector<Gemm_Batchfunc_oii> cuGemm_Batch_ii;
       std::vector<Matmul_dgfunc_oii> cuMatmul_dg_ii;
       std::vector<Matvecfunc_oii> cuMatvec_ii;
-      std::vector<std::vector<Outerfunc_oii>> cuOuter_ii;
       std::vector<Normfunc_oii> cuNorm_ii;
       std::vector<Vectordotfunc_oii> cuVd_ii;
-      std::vector<Powfunc_oii> cuPow_ii;
-      std::vector<Absfunc_oii> cuAbs_ii;
       std::vector<ger_oii> cuGer_ii;
       std::vector<Detfunc_oii> cuDet_ii;
       std::vector<MaxMinfunc_oii> cuMM_ii;
       std::vector<Sumfunc_oii> cuSum_ii;
+      std::vector<Tracefunc_oii> cuTrace_ii;
       std::vector<Tensordotfunc_oii> cuTensordot_ii;
-
-      std::vector<cudaMemcpyTruncation_oii> cudaMemcpyTruncation_ii;
 
   #ifdef UNI_CUQUANTUM
       std::vector<cuQuantumGeSvd_oii> cuQuantumGeSvd_ii;

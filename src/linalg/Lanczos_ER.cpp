@@ -6,9 +6,6 @@
 
 #include <cfloat>
 
-#ifdef BACKEND_TORCH
-#else
-
 namespace cytnx {
   namespace linalg {
     typedef Accessor ac;
@@ -18,7 +15,6 @@ namespace cytnx {
                              const cytnx_uint32 &max_krydim, const cytnx_uint64 &maxiter,
                              const double &CvgCrit, const bool &verbose) {
       std::vector<Tensor> converged_ev;
-      // std::cout << max_krydim << std::endl;
 
       for (cytnx_int32 ik = 0; ik < k; ik++) {
         cytnx_uint64 krydim = max_krydim;  // initialize
@@ -34,7 +30,7 @@ namespace cytnx {
           //     kry_mat = cytnx::zeros({krydim,krydim},Tin.dtype(),Tin.device());
 
           // normalized q1:
-          buffer[0] = buffer[0] / buffer[0].Norm().item();  // normalized q1
+          buffer[0] = buffer[0] / double(buffer[0].norm());  // normalized q1
 
           for (cytnx_uint32 ip = 1; ip < krydim + 1; ip++) {
             buffer[ip] = Hop->matvec(buffer[ip - 1]).astype(Hop->dtype());  // Hqi
@@ -45,12 +41,12 @@ namespace cytnx {
             // explicitly re-orthogonization
             for (cytnx_uint32 ig = 0; ig < ip; ig++) {
               buffer[ip] -= Vectordot(buffer[ig], buffer[ip], true) * buffer[ig];
-              buffer[ip] /= buffer[ip].Norm().item();
+              buffer[ip] /= double(buffer[ip].norm());
             }
             // exp. reorth with previous converged ev.
             for (cytnx_uint32 ig = 0; ig < converged_ev.size(); ig++) {
               buffer[ip] -= Vectordot(converged_ev[ig], buffer[ip], true) * converged_ev[ig];
-              buffer[ip] /= buffer[ip].Norm().item();
+              buffer[ip] /= double(buffer[ip].norm());
             }
 
           }  // ip
@@ -83,16 +79,16 @@ namespace cytnx {
           while (1) {
             bool is_orth = true;
             cytnx::random::normal_(buffer[0], 0., 1.0);
-            buffer[0] /= buffer[0].Norm().item();
+            buffer[0] /= double(buffer[0].norm());
             for (cytnx_uint32 ig = 0; ig < converged_ev.size(); ig++) {
               Tensor Res = Vectordot(converged_ev[ig], buffer[0], true);  // reuse variable here.
-              if ((1. - Res.Norm().item()) <
+              if ((1. - double(Res.norm())) <
                   0.005) {  // check is this vector is properly orthogonal to previous converged ev.
                 is_orth = false;
                 break;
               }
               buffer[0] -= Res.item() * converged_ev[ig];
-              buffer[0] /= buffer[0].Norm().item();
+              buffer[0] /= double(buffer[0].norm());
             }
             if (is_orth) break;
           }
@@ -116,7 +112,6 @@ namespace cytnx {
     const double &CvgCrit, const bool &verbose){
 
             std::vector<Tensor> converged_ev;
-            //std::cout << max_krydim << std::endl;
             for(cytnx_int32 ik=0;ik<k;ik++){
                 cytnx_uint64 krydim = max_krydim; // initialize
                 Tensor kry_mat = cytnx::zeros({krydim,krydim},Type.Double,Hop->device());
@@ -226,7 +221,6 @@ namespace cytnx {
     const double &CvgCrit, const bool &verbose){
 
             std::vector<Tensor> converged_ev;
-            //std::cout << max_krydim << std::endl;
             for(cytnx_int32 ik=0;ik<k;ik++){
                 cytnx_uint64 krydim = max_krydim; // initialize
                 Tensor kry_mat = cytnx::zeros({krydim,krydim},Type.Float,Hop->device());
@@ -324,7 +318,6 @@ namespace cytnx {
     const double &CvgCrit, const bool &verbose){
 
             std::vector<Tensor> converged_ev;
-            //std::cout << max_krydim << std::endl;
             for(cytnx_int32 ik=0;ik<k;ik++){
                 cytnx_uint64 krydim = max_krydim; // initialize
                 Tensor kry_mat = cytnx::zeros({krydim,krydim},Type.ComplexFloat,Hop->device());
@@ -423,11 +416,9 @@ namespace cytnx {
     const double &CvgCrit, const bool &verbose){
 
             std::vector<Tensor> converged_ev;
-            //std::cout << max_krydim << std::endl;
             for(cytnx_int32 ik=0;ik<k;ik++){
                 cytnx_uint64 krydim = max_krydim; // initialize
                 Tensor kry_mat = cytnx::zeros({krydim,krydim},Type.ComplexDouble,Hop->device());
-                //std::cout << "cool" << std::endl;
                 double Elast = DBL_MAX; // this is temporary, so let's put it on CPU.
 
                 bool cvg = false;
@@ -554,17 +545,13 @@ namespace cytnx {
         buffer[0] = Tin.astype(Hop->dtype());
       }
 
-      // std::cout << "[entry] LER" << std::endl;
-
       std::vector<Tensor> out;
       if (is_V)
         out.resize(2);
       else
         out.resize(1);
 
-      out[0] =
-        zeros({k}, Type.is_complex(Hop->dtype()) ? Hop->dtype() + 2 : Hop->dtype(), Hop->device());
-      // std::cout << "[entry] LER 2" << std::endl;
+      out[0] = zeros({k}, Type.to_real(Hop->dtype()), Hop->device());
 
       double _cvgcrit = CvgCrit;
       if (Hop->dtype() == Type.Float || Hop->dtype() == Type.ComplexFloat) {
@@ -612,5 +599,3 @@ namespace cytnx {
 
   }  // namespace linalg
 }  // namespace cytnx
-
-#endif  // BACKEND_TORCH

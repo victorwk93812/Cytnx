@@ -12,9 +12,6 @@
 #include "backend/arpack_wrapper.hpp"
 #include <iomanip>
 
-#ifdef BACKEND_TORCH
-#else
-
 namespace cytnx {
   namespace linalg {
     typedef Accessor ac;
@@ -23,32 +20,13 @@ namespace cytnx {
     template <typename T, typename T_ten>
     static T *get_obj_data_ptr(const T_ten &buffer, const cytnx_int32 bk_idx = 0) {
       if constexpr (std::is_same_v<T_ten, UniTensor>) {
-        if (buffer.uten_type() == UTenType.Block) {
-          if (buffer.device() == Device.cpu) {
-            return buffer.get_blocks_()[bk_idx].template ptr_as<T>();
-          } else {  // on cuda
-  #ifdef UNI_GPU
-            return reinterpret_cast<T *>(
-              buffer.get_blocks_()[bk_idx].template gpu_ptr_as<void>(false));
-  #endif
-          }
+        if (buffer.uten_type() == UTenType.Block || buffer.uten_type() == UTenType.BlockFermionic) {
+          return buffer.get_blocks_()[bk_idx].template ptr_as<T>();
         } else if (buffer.uten_type() == UTenType.Dense) {
-          if (buffer.device() == Device.cpu) {
-            return buffer.get_block_().template ptr_as<T>();
-          } else {  // on cuda
-  #ifdef UNI_GPU
-            return reinterpret_cast<T *>(buffer.get_block_().template gpu_ptr_as<void>(false));
-  #endif
-          }
+          return buffer.get_block_().template ptr_as<T>();
         }
       } else if constexpr (std::is_same_v<T_ten, Tensor>) {
-        if (buffer.device() == Device.cpu) {
-          return buffer.template ptr_as<T>();
-        } else {  // cuda
-  #ifdef UNI_GPU
-          return reinterpret_cast<T *>(buffer.template gpu_ptr_as<void>(false));
-  #endif
-        }
+        return buffer.template ptr_as<T>();
       }
     }
 
@@ -62,7 +40,7 @@ namespace cytnx {
     }
 
     static cytnx_int64 get_elem_num(const UniTensor &UT) {
-      if (UT.uten_type() == UTenType.Block) {
+      if (UT.uten_type() == UTenType.Block || UT.uten_type() == UTenType.BlockFermionic) {
         cytnx_int64 dim = 0;
         auto &blocks = UT.get_blocks_();
         for (int i = 0; i < blocks.size(); ++i) {
@@ -76,16 +54,31 @@ namespace cytnx {
 
     template <typename T, typename T_ten>
     static void pass_data_UT(T_ten &UT, T *data_ptr, bool to_UT) {
+      auto device = UT.device();
       if constexpr (std::is_same_v<T_ten, UniTensor>) {
-        if (UT.uten_type() == UTenType.Block) {
+        if (UT.uten_type() == UTenType.Block || UT.uten_type() == UTenType.BlockFermionic) {
           auto &blocks = UT.get_blocks_();
           for (auto &block : blocks) {
             auto dim = get_dim(block);
             T *UT_data = get_obj_data_ptr<T, Tensor>(block);
             if (to_UT) {
-              memcpy(UT_data, data_ptr, dim * sizeof(T));
+              if (device == Device.cpu) {
+                memcpy(UT_data, data_ptr, dim * sizeof(T));
+              } else {
+#ifdef UNI_GPU
+                checkCudaErrors(
+                  cudaMemcpy(UT_data, data_ptr, dim * sizeof(T), cudaMemcpyHostToDevice));
+#endif
+              }
             } else {
-              memcpy(data_ptr, UT_data, dim * sizeof(T));
+              if (device == Device.cpu) {
+                memcpy(data_ptr, UT_data, dim * sizeof(T));
+              } else {
+#ifdef UNI_GPU
+                checkCudaErrors(
+                  cudaMemcpy(data_ptr, UT_data, dim * sizeof(T), cudaMemcpyDeviceToHost));
+#endif
+              }
             }
             data_ptr += dim;
           }
@@ -95,9 +88,23 @@ namespace cytnx {
           auto dim = get_dim(block);
           T *UT_data = get_obj_data_ptr<T, Tensor>(block);
           if (to_UT) {
-            memcpy(UT_data, data_ptr, dim * sizeof(T));
+            if (device == Device.cpu) {
+              memcpy(UT_data, data_ptr, dim * sizeof(T));
+            } else {
+#ifdef UNI_GPU
+              checkCudaErrors(
+                cudaMemcpy(UT_data, data_ptr, dim * sizeof(T), cudaMemcpyHostToDevice));
+#endif
+            }
           } else {
-            memcpy(data_ptr, UT_data, dim * sizeof(T));
+            if (device == Device.cpu) {
+              memcpy(data_ptr, UT_data, dim * sizeof(T));
+            } else {
+#ifdef UNI_GPU
+              checkCudaErrors(
+                cudaMemcpy(data_ptr, UT_data, dim * sizeof(T), cudaMemcpyDeviceToHost));
+#endif
+            }
           }
           return;
         }
@@ -105,9 +112,21 @@ namespace cytnx {
         auto dim = get_dim(UT);
         T *UT_data = get_obj_data_ptr<T, Tensor>(UT);
         if (to_UT) {
-          memcpy(UT_data, data_ptr, dim * sizeof(T));
+          if (device == Device.cpu) {
+            memcpy(UT_data, data_ptr, dim * sizeof(T));
+          } else {
+#ifdef UNI_GPU
+            checkCudaErrors(cudaMemcpy(UT_data, data_ptr, dim * sizeof(T), cudaMemcpyHostToDevice));
+#endif
+          }
         } else {
-          memcpy(data_ptr, UT_data, dim * sizeof(T));
+          if (device == Device.cpu) {
+            memcpy(data_ptr, UT_data, dim * sizeof(T));
+          } else {
+#ifdef UNI_GPU
+            checkCudaErrors(cudaMemcpy(data_ptr, UT_data, dim * sizeof(T), cudaMemcpyDeviceToHost));
+#endif
+          }
         }
         return;
       }
@@ -131,7 +150,7 @@ namespace cytnx {
         // return Lanczos(Hop, Tin, "SA", Maxiter, CvgCrit, 1, is_V, 0, verbose);
       } else {
         cytnx_error_msg(
-          1, "[ERROR][Lanczos] Invalid Lanczos method, should be either 'ER' or 'Gnd'.%s", "\n");
+          true, "[ERROR][Lanczos] Invalid Lanczos method, should be either 'ER' or 'Gnd'.%s", "\n");
         return std::vector<Tensor>();
       }
     }  // Lanczos
@@ -142,7 +161,7 @@ namespace cytnx {
                                    const cytnx_uint32 &max_krydim, const bool &verbose) {
       if (method == "ER") {
         cytnx_error_msg(
-          1, "[ERROR][Lanczos] Lanczos method 'ER' for UniTensor is under developing!.%s", "\n");
+          true, "[ERROR][Lanczos] Lanczos method 'ER' for UniTensor is under developing!.%s", "\n");
         return std::vector<UniTensor>();
       } else if (method == "Gnd") {
         cytnx_error_msg(k > 1, "[ERROR][Lanczos] Only k = 1 is supported for 'Gnd' method.%s",
@@ -154,7 +173,7 @@ namespace cytnx {
         // return Lanczos(Hop, Tin, "SA", Maxiter, CvgCrit, 1, is_V, 0, verbose);
       } else {
         cytnx_error_msg(
-          1, "[ERROR][Lanczos] Invalid Lanczos method, should be either 'ER' or 'Gnd'.%s", "\n");
+          true, "[ERROR][Lanczos] Invalid Lanczos method, should be either 'ER' or 'Gnd'.%s", "\n");
         return std::vector<UniTensor>();
       }
     }  // Lanczos
@@ -188,6 +207,9 @@ namespace cytnx {
                       "[ERROR][Lanczos], the output dtype in the matvec is not "
                       "consistent with the one in LinOp.%s",
                       "\n");
+      // Resolve any pending fermionic signflip so the raw block data copied out below corresponds
+      // to all signflips applied; no-op for bosonic/dense tensors.
+      if constexpr (std::is_same_v<T_ten, UniTensor>) nextTens.apply_();
       nextTens.contiguous_();
       pass_data_UT<T, T_ten>(nextTens, v_out, false);
     }
@@ -234,13 +256,15 @@ namespace cytnx {
       std::function<void(cytnx_int32 * ido, char *bmat, cytnx_int32 *n, char *which,
                          cytnx_int32 *nev, T *tol, T *resid, cytnx_int32 *ncv, T *v,
                          cytnx_int32 *ldv, cytnx_int32 *iparam, cytnx_int32 *ipntr, T *workd,
-                         T *workl, cytnx_int32 *lworkl, cytnx_int32 *info)>
+                         T *workl, cytnx_int32 *lworkl, cytnx_int32 *info, std::size_t bmat_len,
+                         std::size_t which_len)>
         func_xsaupd;
       std::function<void(cytnx_int32 * rvec, char *howmny, cytnx_int32 *select, T *d, T *z,
                          cytnx_int32 *ldz, T *sigma, char *bmat, cytnx_int32 *n, char *which,
                          cytnx_int32 *nev, T *tol, T *resid, cytnx_int32 *ncv, T *v,
                          cytnx_int32 *ldv, cytnx_int32 *iparam, cytnx_int32 *ipntr, T *workd,
-                         T *workl, cytnx_int32 *lworkl, cytnx_int32 *info)>
+                         T *workl, cytnx_int32 *lworkl, cytnx_int32 *info, std::size_t howmny_len,
+                         std::size_t bmat_len, std::size_t which_len)>
         func_xseupd;
       auto dtype = Hop->dtype();
       if constexpr (std::is_same_v<T, cytnx_double>) {
@@ -270,6 +294,9 @@ namespace cytnx {
       cytnx_int32 ipntr[14];
       T *resid = new T[dim];
       T_ten buffer_UT = UT_init.clone();
+      // Pin the Krylov vectors to the sign frame with all signflips applied so the raw block data
+      // the iteration operates on is consistent; no-op for bosonic/dense tensors.
+      if constexpr (std::is_same_v<T_ten, UniTensor>) buffer_UT.apply_();
       cytnx_bool ifinit = true;  // not allow for false, currently
       if (ifinit) {
         info = 1;
@@ -300,7 +327,7 @@ namespace cytnx {
       while (true) {
         iter++;
         func_xsaupd(&ido, &bmat, &dim, which, &nev, &tol, resid, &ncv, v, &ldv, iparam, ipntr,
-                    workd, workl, &lworkl, &info);
+                    workd, workl, &lworkl, &info, 1, 2);
         if (ido == -1 || ido == 1) {
           matvec(Hop, buffer_UT, &workd[ipntr[0] - 1], &workd[ipntr[1] - 1]);
         } else if (ido == 99) {
@@ -336,7 +363,7 @@ namespace cytnx {
         'A';  /// how many eigenvectors to calculate: 'A' => nev eigenvectors
               ///  when howmny == 'A', this is used as workspace to reorder the eigenvectors
       func_xseupd(&rvec, &howmny, select, d, z, &ldv, &sigma, &bmat, &dim, which, &nev, &tol, resid,
-                  &ncv, v, &ldv, iparam, ipntr, workd, workl, &lworkl, &info);
+                  &ncv, v, &ldv, iparam, ipntr, workd, workl, &lworkl, &info, 1, 1, 2);
       if (info != 0) {
         clean_arpack_buffer(resid, v, workd, workl, select, d, z);
         cytnx_error_msg(true, "[ERROR][Lanczos], Error: d(s)seupd_ INFO = %d\n", info);
@@ -349,18 +376,24 @@ namespace cytnx {
       }
 
       if (is_V) {
-        T *z_data_ptr = reinterpret_cast<T *>(z);
         if constexpr (std::is_same_v<T_ten, UniTensor>) {
           for (cytnx_int32 ik = 0; ik < k; ++ik) {
-            T *z_k_ptr = z_data_ptr + sorted_idx[ik] * dim;
+            T *z_k_ptr = z + sorted_idx[ik] * dim;
             pass_data_UT<T, T_ten>(out[ik + 1], z_k_ptr, true);
           }
         } else if constexpr (std::is_same_v<T_ten, Tensor>) {
           T *tens_data = get_obj_data_ptr<T, T_ten>(out[1]);
           for (cytnx_int32 ik = 0; ik < k; ++ik) {
             T *tmp_data = tens_data + ik * dim;
-            T *z_k_ptr = z_data_ptr + sorted_idx[ik] * dim;
-            memcpy(tmp_data, z_k_ptr, dim * sizeof(T));
+            T *z_k_ptr = z + sorted_idx[ik] * dim;
+            if (Hop->device() == Device.cpu) {
+              memcpy(tmp_data, z_k_ptr, dim * sizeof(T));
+            } else {
+#ifdef UNI_GPU
+              checkCudaErrors(
+                cudaMemcpy(tmp_data, z_k_ptr, dim * sizeof(T), cudaMemcpyHostToDevice));
+#endif
+            }
           }
         }
       }
@@ -377,10 +410,12 @@ namespace cytnx {
       auto eigvals_tens = zeros({k}, dtype, device);
       out.push_back(UniTensor(eigvals_tens));
       if (is_V) {
-        auto labels = UT_init.labels();
-        for (cytnx_int32 ik = 0; ik < k; ++ik) {
-          out.push_back(UT_init.clone());
-        }
+        // Output eigenvector templates: pass_data_UT fills these with the applied
+        // (all-signflips-applied) eigenvector data, so any pending signflips must be cleared first;
+        // apply_ is a no-op for bosonic/dense tensors.
+        UniTensor UT_out = UT_init.clone();
+        UT_out.apply_();
+        for (cytnx_int32 ik = 0; ik < k; ++ik) out.push_back(UT_out.clone());
       }
 
       switch (dtype) {
@@ -499,7 +534,7 @@ namespace cytnx {
         cytnx_error_msg(true, "[ERROR][Lanczos] 'which' should be 'LM', 'LA', 'SA'", "\n");
       }
 
-      // If the operator is complex hermaitian, just call Arnoldi algorthm since there is no
+      // If the operator is complex Hermitian, just call Arnoldi algorthm since there is no
       //     specific routine for complex Hermitian operaton in arpack.
       if (Type.is_complex(Hop->dtype())) {
         try {
@@ -522,7 +557,6 @@ namespace cytnx {
                       "\n");
 
       // check Tin should be rank-1:
-      auto _UT_init = UT_init.clone();
       if (UT_init.dtype() == Type.Void) {
         cytnx_error_msg(k < 1, "[ERROR][Lanczos] The initial UniTensor sould be defined.%s", "\n");
       } else {
@@ -547,5 +581,3 @@ namespace cytnx {
 
   }  // namespace linalg
 }  // namespace cytnx
-
-#endif  // BACKEND_TORCH

@@ -10,12 +10,12 @@
 #include "random.hpp"
 #include "Tensor.hpp"
 #include "UniTensor.hpp"
-
 #define RAND_MAX_VAL 1000
 #define RAND_MIN_VAL ((-1) * RAND_MAX_VAL)
 
 namespace cytnx {
-  namespace TestTools {
+  namespace test {
+
     void TestFailMsg::AppendMsg(const std::string& fail_msg, const std::string& func_name,
                                 const int line) {
       std::string full_msg;
@@ -178,7 +178,8 @@ namespace cytnx {
 
     // Tensor
     // random initialize
-    void GetRandRange(const unsigned int dtype, cytnx_double* low_bd, cytnx_double* high_bd) {
+    static void GetRandRange(const unsigned int dtype, cytnx_double* low_bd,
+                             cytnx_double* high_bd) {
       if (dtype == Type.Void) return;
       switch (dtype) {
         case Type.Void:  // return directly
@@ -222,7 +223,7 @@ namespace cytnx {
                         ? Type.ComplexDouble
                         : Type.Double;
       Tensor tmp = Tensor(T.shape(), tmp_type, T.device());
-      random::Make_uniform(tmp, l_bd, h_bd, rand_seed);
+      random::uniform_(tmp, l_bd, h_bd, rand_seed);
       if (dtype == Type.Bool) {
         // bool type prepare:double in range (0, 2) -> uint32 [0, 1] ->bool
         //   bool type prepare:1.X -> 1 ->true; 0.X -> 0 ->false
@@ -456,9 +457,6 @@ namespace cytnx {
           if (ind2 < 0) {
             std::cout << "Qnum " << Ut1ptr->_inner_to_outer_idx[i]
                       << " not found in second tensor:" << std::endl;
-            // for  (int j = 0; j < blocks_num; j++) {
-            //   std::cout << "Qnum[" << j << "]: " << Ut2ptr->_inner_to_outer_idx[j] << std::endl;
-            // }
             return false;
           }
           // check blocks
@@ -495,9 +493,6 @@ namespace cytnx {
           if (ind2 < 0) {
             std::cout << "Qnum " << Ut1ptr->_inner_to_outer_idx[i] << " not found in second tensor."
                       << std::endl;
-            // for  (int j = 0; j < blocks_num; j++) {
-            //   std::cout << "Qnum[" << j << "]: " << Ut2ptr->_inner_to_outer_idx[j] << std::endl;
-            // }
             return false;
           }
           // check blocks
@@ -522,6 +517,20 @@ namespace cytnx {
       return AreNearlyEqUniTensor(Ut1, Ut2, 0);
     }
 
+    bool AreEqUniTensorMeta(const UniTensor& Ut1, const UniTensor& Ut2) {
+      if (Ut1.uten_type() != Ut2.uten_type()) return false;
+      if (Ut1.name() != Ut2.name()) return false;
+      if (Ut1.labels() != Ut2.labels()) return false;
+      if (Ut1.rowrank() != Ut2.rowrank()) return false;
+      if (Ut1.rank() != Ut2.rank()) return false;
+      if (Ut1.shape() != Ut2.shape()) return false;
+      if (Ut1.is_diag() != Ut2.is_diag()) return false;
+      if (Ut1.is_tag() != Ut2.is_tag()) return false;
+      if (Ut1.is_braket_form() != Ut2.is_braket_form()) return false;
+      if (Ut1.bonds() != Ut2.bonds()) return false;
+      return true;
+    }
+
     // UniTensor
     void InitUniTensorUniform(UniTensor& UT, unsigned int rand_seed) {
       auto dtype = UT.dtype();
@@ -534,7 +543,7 @@ namespace cytnx {
                         ? Type.ComplexDouble
                         : Type.Double;
       UniTensor tmp = UT.astype(tmp_type);
-      random::Make_uniform(tmp, l_bd, h_bd, rand_seed);
+      random::uniform_(tmp, l_bd, h_bd, rand_seed);
       if (dtype == Type.Bool) {
         // bool type prepare:double in range (0, 2) -> uint32 [0, 1] ->bool
         //   bool type prepare:1.X -> 1 ->true; 0.X -> 0 ->false
@@ -543,5 +552,65 @@ namespace cytnx {
       UT = tmp.astype(dtype);
     }  // func:InitTensUniform
 
-  }  // namespace TestTools
+    void CheckTruncatedSvdResult(const std::vector<Tensor>& out, const Tensor& full_sv,
+                                 cytnx_uint64 keep, bool is_U, bool is_vT, int return_err,
+                                 double rtol, const std::string& label) {
+      const std::string prefix = label.empty() ? "" : ("[" + label + "] ");
+      const cytnx_uint64 full_size = full_sv.shape()[0];
+      const cytnx_uint64 k = std::min(keep, full_size);
+      const bool truncated = k < full_size;
+
+      const cytnx_uint64 expected_packed =
+        1 + (is_U ? 1 : 0) + (is_vT ? 1 : 0) + (return_err ? 1 : 0);
+      ASSERT_EQ(out.size(), expected_packed) << prefix << "packed length";
+
+      // kept singular values: top-k of full_sv
+      ASSERT_EQ(out[0].shape(), std::vector<cytnx_uint64>({k})) << prefix << "S shape";
+      const Tensor sv = out[0].astype(Type.Double).contiguous();
+      const Tensor ref = full_sv.astype(Type.Double).contiguous();
+      for (cytnx_uint64 i = 0; i < k; ++i) {
+        const double got = sv.storage().at<double>(i);
+        const double exp = ref.storage().at<double>(i);
+        EXPECT_NEAR(got, exp, rtol * (1.0 + std::abs(exp))) << prefix << "S[" << i << "]";
+      }
+
+      if (!return_err) return;
+
+      const Tensor terr_d = out.back().astype(Type.Double).contiguous();
+
+      if (!truncated) {
+        // No truncation -> return_err=1 is a scalar zero; return_err>1 is an empty vector.
+        if (return_err == 1) {
+          ASSERT_TRUE(out.back().is_scalar()) << prefix << "terr shape (no truncation)";
+          EXPECT_NEAR(terr_d.storage().at<double>(0), 0.0, rtol)
+            << prefix << "terr value (no truncation)";
+        } else {
+          ASSERT_EQ(out.back().shape(), std::vector<cytnx_uint64>{0})
+            << prefix << "terr shape (no truncation)";
+          EXPECT_TRUE(out.back().is_empty()) << prefix << "terr value (no truncation)";
+        }
+        return;
+      }
+
+      if (return_err == 1) {
+        // scalar: the first discarded singular value, full_sv[k]
+        ASSERT_TRUE(out.back().is_scalar()) << prefix << "terr shape (return_err=1)";
+        const double got = terr_d.storage().at<double>(0);
+        const double exp = ref.storage().at<double>(k);
+        EXPECT_NEAR(got, exp, rtol * (1.0 + std::abs(exp))) << prefix << "terr (return_err=1)";
+      } else {
+        // all discarded values: full_sv[k .. full_size]
+        const cytnx_uint64 ndisc = full_size - k;
+        ASSERT_EQ(out.back().shape(), std::vector<cytnx_uint64>({ndisc}))
+          << prefix << "terr shape (return_err>=2)";
+        for (cytnx_uint64 i = 0; i < ndisc; ++i) {
+          const double got = terr_d.storage().at<double>(i);
+          const double exp = ref.storage().at<double>(k + i);
+          EXPECT_NEAR(got, exp, rtol * (1.0 + std::abs(exp)))
+            << prefix << "terr[" << i << "] (return_err>=2)";
+        }
+      }
+    }
+
+  }  // namespace test
 }  // namespace cytnx

@@ -1,19 +1,27 @@
 #include "UniTensor.hpp"
-#include "utils/utils.hpp"
+
+#include <algorithm>
+#include <ranges>
+#include <utility>
+#include <vector>
 
 #include "Generator.hpp"
 #include "linalg.hpp"
-#include <algorithm>
-#include <utility>
-#include <vector>
+#include "utils/utils.hpp"
 typedef cytnx::Accessor ac;
 
-using namespace std;
-
-#ifdef BACKEND_TORCH
-#else
-
 namespace cytnx {
+  namespace {
+    void check_dense_unitensor_arithmetic_scalar_structure(const Tensor &lhs_block,
+                                                           const Tensor &rhs_block,
+                                                           const char *op_name) {
+      cytnx_error_msg(
+        lhs_block.is_scalar() != rhs_block.is_scalar(),
+        "[ERROR][DenseUniTensor][%s] rank-0 scalar UniTensor arithmetic requires both UniTensor "
+        "operands to have matching rank-zero structure.%s",
+        op_name, "\n");
+    }
+  }  // namespace
 
   void DenseUniTensor::Init(const std::vector<Bond> &bonds,
                             const std::vector<std::string> &in_labels, const cytnx_int64 &rowrank,
@@ -31,24 +39,19 @@ namespace cytnx {
                       "[ERROR][DenseUniTensor] All bonds must have non symmetries.");
       if (this->_is_tag) {
         cytnx_error_msg(bonds[i].type() == bondType::BD_REG, "%s",
-                        "[ERROR][DenseUniTensor] cannot mix tagged bond with un-tagged bond!%s",
+                        "[ERROR][DenseUniTensor] Cannot mix tagged bond with un-tagged bond!%s",
                         "\n");
         N_ket += cytnx_uint32(bonds[i].type() == bondType::BD_KET);
       } else {
         cytnx_error_msg(bonds[i].type() != bondType::BD_REG, "%s",
-                        "[ERROR][DenseUniTensor] cannot mix tagged bond with un-tagged bond!%s",
+                        "[ERROR][DenseUniTensor] Cannot mix tagged bond with un-tagged bond!%s",
                         "\n");
       }
-      cytnx_error_msg(bonds[i].dim() == 0, "%s", "[ERROR] All bonds must have dimension >=1");
     }
-    // cout << N_ket << endl;
-    // cout << is_diag << endl;
-    // cout << this->_is_tag << endl;
 
     // check rowrank
     if (this->_is_tag) {
       if (is_diag) {
-        // cout << "NKET = " << N_ket << endl;
         cytnx_error_msg(N_ket != 1,
                         "[ERROR][DenseUniTensor] is_diag = true with tagged UniTensor must have "
                         "one IN (KET) bond  and one OUT (BRA) bond.%s",
@@ -99,7 +102,7 @@ namespace cytnx {
     } else {
       // check bonds & labels dim
       cytnx_error_msg(bonds.size() != in_labels.size(), "%s",
-                      "[ERROR] labels must have same lenth as # of bonds.");
+                      "[ERROR] labels must have same length as # of bonds.");
 
       std::vector<std::string> tmp = vec_unique(in_labels);
       cytnx_error_msg(tmp.size() != in_labels.size(),
@@ -125,7 +128,7 @@ namespace cytnx {
     // non symmetry, initialize memory.
     if (this->_bonds.size() == 0) {
       // scalar:
-      if (!no_alloc) this->_block = zeros({1}, dtype, device);
+      if (!no_alloc) this->_block = zeros({}, dtype, device);
     } else {
       if (is_diag) {
         if (!no_alloc) this->_block = zeros({_bonds[0].dim()}, dtype, device);
@@ -143,12 +146,11 @@ namespace cytnx {
     this->_name = name;
     cytnx_error_msg(
       in_tensor.dtype() == Type.Void,
-      "[ERROR][Init_by_Tensor] cannot init a UniTensor from an un-initialize Tensor.%s", "\n");
+      "[ERROR][Init_by_Tensor] Cannot init a UniTensor from an un-initialize Tensor.%s", "\n");
 
     cytnx_int64 i_rowrank = rowrank;
 
     if (is_diag) {
-      // std::cout << in_tensor.shape() << std::endl;
       cytnx_error_msg(in_tensor.shape().size() != 1,
                       "[ERROR][Init_by_tensor] setting is_diag=True should have input Tensor to be "
                       "rank-1 with diagonal elements.%s",
@@ -193,7 +195,6 @@ namespace cytnx {
         for (cytnx_uint64 i = 0; i < in_tensor.shape().size(); i++) {
           bds.push_back(Bond(in_tensor.shape()[i]));
         }
-        // std::cout << bds.size() << std::endl;
         this->_bonds = bds;
         this->_block = in_tensor;
         std::vector<cytnx_int64> tmp = vec_range<cytnx_int64>(in_tensor.shape().size());
@@ -216,56 +217,50 @@ namespace cytnx {
 
   boost::intrusive_ptr<UniTensor_base> DenseUniTensor::relabel(
     const std::vector<std::string> &new_labels) {
-    DenseUniTensor *out_raw = this->clone_meta();
+    boost::intrusive_ptr<DenseUniTensor> out_raw = this->clone_meta();
     out_raw->_block = this->_block;
     out_raw->set_labels(new_labels);
-    boost::intrusive_ptr<UniTensor_base> out(out_raw);
-    return out;
+    return out_raw;
   }
 
   boost::intrusive_ptr<UniTensor_base> DenseUniTensor::relabel(
     const std::vector<std::string> &old_labels, const std::vector<std::string> &new_labels) {
-    DenseUniTensor *tmp = this->clone_meta();
+    boost::intrusive_ptr<DenseUniTensor> tmp = this->clone_meta();
     tmp->_block = this->_block;
     tmp->relabel_(old_labels, new_labels);
-    boost::intrusive_ptr<UniTensor_base> out(tmp);
-    return out;
+    return tmp;
   }
 
   boost::intrusive_ptr<UniTensor_base> DenseUniTensor::relabels(
     const std::vector<std::string> &new_labels) {
-    DenseUniTensor *out_raw = this->clone_meta();
+    boost::intrusive_ptr<DenseUniTensor> out_raw = this->clone_meta();
     out_raw->_block = this->_block;
     out_raw->set_labels(new_labels);
-    boost::intrusive_ptr<UniTensor_base> out(out_raw);
-    return out;
+    return out_raw;
   }
 
   boost::intrusive_ptr<UniTensor_base> DenseUniTensor::relabels(
     const std::vector<std::string> &old_labels, const std::vector<std::string> &new_labels) {
-    DenseUniTensor *tmp = this->clone_meta();
+    boost::intrusive_ptr<DenseUniTensor> tmp = this->clone_meta();
     tmp->_block = this->_block;
     tmp->relabels_(old_labels, new_labels);
-    boost::intrusive_ptr<UniTensor_base> out(tmp);
-    return out;
+    return tmp;
   }
 
   boost::intrusive_ptr<UniTensor_base> DenseUniTensor::relabel(const cytnx_int64 &inx,
                                                                const std::string &new_label) {
-    DenseUniTensor *out_raw = this->clone_meta();
+    boost::intrusive_ptr<DenseUniTensor> out_raw = this->clone_meta();
     out_raw->_block = this->_block;
-    out_raw->set_label(inx, new_label);
-    boost::intrusive_ptr<UniTensor_base> out(out_raw);
-    return out;
+    out_raw->set_label_(inx, new_label);
+    return out_raw;
   }
 
   boost::intrusive_ptr<UniTensor_base> DenseUniTensor::relabel(const std::string &inx,
                                                                const std::string &new_label) {
-    DenseUniTensor *out_raw = this->clone_meta();
+    boost::intrusive_ptr<DenseUniTensor> out_raw = this->clone_meta();
     out_raw->_block = this->_block;
-    out_raw->set_label(inx, new_label);
-    boost::intrusive_ptr<UniTensor_base> out(out_raw);
-    return out;
+    out_raw->set_label_(inx, new_label);
+    return out_raw;
   }
 
   boost::intrusive_ptr<UniTensor_base> DenseUniTensor::permute(
@@ -273,8 +268,7 @@ namespace cytnx {
     // boost::intrusive_ptr<UniTensor_base> out = this->clone();
     // out->permute_(mapper,rowrank,by_label);
     // return out;
-    DenseUniTensor *out_raw = this->clone_meta();
-    // boost::intrusive_ptr<UniTensor_base> out(this->clone_meta());
+    boost::intrusive_ptr<DenseUniTensor> out_raw = this->clone_meta();
 
     std::vector<cytnx_uint64> mapper_u64;
 
@@ -304,8 +298,7 @@ namespace cytnx {
       }
       out_raw->_is_braket_form = out_raw->_update_braket();
     }
-    boost::intrusive_ptr<UniTensor_base> out(out_raw);
-    return out;
+    return out_raw;
   }
 
   boost::intrusive_ptr<UniTensor_base> DenseUniTensor::permute(
@@ -313,16 +306,17 @@ namespace cytnx {
     // boost::intrusive_ptr<UniTensor_base> out = this->clone();
     // out->permute_(mapper,rowrank,by_label);
     // return out;
-    DenseUniTensor *out_raw = this->clone_meta();
-    // boost::intrusive_ptr<UniTensor_base> out(this->clone_meta());
+    boost::intrusive_ptr<DenseUniTensor> out_raw = this->clone_meta();
 
     std::vector<cytnx_uint64> mapper_u64;
     // cytnx_error_msg(true,"[Developing!]%s","\n");
     std::vector<std::string>::iterator it;
     for (cytnx_uint64 i = 0; i < mapper.size(); i++) {
       it = std::find(out_raw->_labels.begin(), out_raw->_labels.end(), mapper[i]);
-      cytnx_error_msg(it == out_raw->_labels.end(),
-                      "[ERROR] label %s does not exist in current UniTensor.\n", mapper[i].c_str());
+      cytnx_error_msg(
+        it == out_raw->_labels.end(),
+        "[ERROR][DenseUniTensor][permute] Label '%s' does not exist in UniTensor '%s'.\n",
+        mapper[i].c_str(), this->_name.c_str());
       mapper_u64.push_back(std::distance(out_raw->_labels.begin(), it));
     }
 
@@ -352,8 +346,7 @@ namespace cytnx {
       }
       out_raw->_is_braket_form = out_raw->_update_braket();
     }
-    boost::intrusive_ptr<UniTensor_base> out(out_raw);
-    return out;
+    return out_raw;
   }
   void DenseUniTensor::permute_(const std::vector<cytnx_int64> &mapper,
                                 const cytnx_int64 &rowrank) {
@@ -373,7 +366,11 @@ namespace cytnx {
     } else {
       this->_bonds = vec_map(vec_clone(this->bonds()), mapper_u64);  // this will check validity
       this->_labels = vec_map(this->labels(), mapper_u64);
-      this->_block.permute_(mapper_u64);
+      // Build new block metadata via the non-mutating Tensor::permute() and rebind _block to it,
+      // rather than mutating the (possibly shared) block Tensor in place with permute_(). This
+      // keeps Storage shared (no data copy) while giving this UniTensor's block its own fresh
+      // metadata, so other UniTensors sharing the same block are not corrupted (#724).
+      this->_block = this->_block.permute(mapper_u64);
       if (rowrank >= 0) {
         cytnx_error_msg((rowrank > this->_bonds.size()) || (rowrank < 0),
                         "[ERROR] rowrank cannot exceed the rank of UniTensor, and should be >=0.%s",
@@ -390,8 +387,10 @@ namespace cytnx {
     std::vector<std::string>::iterator it;
     for (cytnx_uint64 i = 0; i < mapper.size(); i++) {
       it = std::find(this->_labels.begin(), this->_labels.end(), mapper[i]);
-      cytnx_error_msg(it == this->_labels.end(),
-                      "[ERROR] label %d does not exist in current UniTensor.\n", mapper[i].c_str());
+      cytnx_error_msg(
+        it == this->_labels.end(),
+        "[ERROR][DenseUniTensor][permute_] Label '%s' does not exist in UniTensor '%s'.\n",
+        mapper[i].c_str(), this->_name.c_str());
       mapper_u64.push_back(std::distance(this->_labels.begin(), it));
     }
 
@@ -407,7 +406,8 @@ namespace cytnx {
     } else {
       this->_bonds = vec_map(vec_clone(this->bonds()), mapper_u64);  // this will check validity
       this->_labels = vec_map(this->labels(), mapper_u64);
-      this->_block.permute_(mapper_u64);
+      // See the analogous comment in the cytnx_int64-mapper overload above (#724).
+      this->_block = this->_block.permute(mapper_u64);
       if (rowrank >= 0) {
         cytnx_error_msg((rowrank > this->_bonds.size()) || (rowrank < 0),
                         "[ERROR] rowrank cannot exceed the rank of UniTensor, and should be >=0.%s",
@@ -438,8 +438,8 @@ namespace cytnx {
     if (full_info)
       os << this->_block << std::endl;
     else {
-      os << "dtype: " << Type.getname(this->_block.dtype()) << endl;
-      os << "device: " << Device.getname(this->_block.device()) << endl;
+      os << "dtype: " << Type.getname(this->_block.dtype()) << std::endl;
+      os << "device: " << Device.getname(this->_block.device()) << std::endl;
       os << "shape: ";
       vec_print_simple(os, this->_block.shape());
     }
@@ -486,17 +486,17 @@ namespace cytnx {
     for (cytnx_uint64 i = 0; i < vl; i++) {
       if (i < Nin) {
         if (Space_Llabel_max < this->_labels[i].size()) Space_Llabel_max = this->_labels[i].size();
-        if (Space_Ldim_max < to_string(this->_bonds[i].dim()).size())
-          Space_Ldim_max = to_string(this->_bonds[i].dim()).size();
+        if (Space_Ldim_max < std::to_string(this->_bonds[i].dim()).size())
+          Space_Ldim_max = std::to_string(this->_bonds[i].dim()).size();
       }
       if (i < Nout) {
-        if (Space_Rdim_max < to_string(this->_bonds[Nin + i].dim()).size())
-          Space_Rdim_max = to_string(this->_bonds[Nin + i].dim()).size();
+        if (Space_Rdim_max < std::to_string(this->_bonds[Nin + i].dim()).size())
+          Space_Rdim_max = std::to_string(this->_bonds[Nin + i].dim()).size();
       }
     }
-    string LallSpace = (string(" ") * (Space_Llabel_max + 3 + 1));
-    string MallSpace = string(" ") * (1 + Space_Ldim_max + 5 + Space_Rdim_max + 1);
-    string M_dashes = string("-") * (1 + Space_Ldim_max + 5 + Space_Rdim_max + 1);
+    std::string LallSpace = (std::string(" ") * (Space_Llabel_max + 3 + 1));
+    std::string MallSpace = std::string(" ") * (1 + Space_Ldim_max + 5 + Space_Rdim_max + 1);
+    std::string M_dashes = std::string("-") * (1 + Space_Ldim_max + 5 + Space_Rdim_max + 1);
     std::string tmpss;
 
     if (this->is_tag()) {
@@ -521,8 +521,9 @@ namespace cytnx {
           tmpss =
             this->_labels[i] + std::string(" ") * (Space_Llabel_max - this->_labels[i].size());
           sprintf(l, "%s %s", tmpss.c_str(), bks.c_str());
-          tmpss = to_string(this->_bonds[i].dim()) +
-                  std::string(" ") * (Space_Ldim_max - to_string(this->_bonds[i].dim()).size());
+          tmpss =
+            std::to_string(this->_bonds[i].dim()) +
+            std::string(" ") * (Space_Ldim_max - std::to_string(this->_bonds[i].dim()).size());
           sprintf(llbl, "%s", tmpss.c_str());
         } else {
           memset(l, 0, sizeof(char) * BUFFsize);
@@ -542,9 +543,9 @@ namespace cytnx {
 
           sprintf(r, "%s %s", bks.c_str(), this->_labels[Nin + i].c_str());
 
-          tmpss =
-            to_string(this->_bonds[Nin + i].dim()) +
-            std::string(" ") * (Space_Rdim_max - to_string(this->_bonds[Nin + i].dim()).size());
+          tmpss = std::to_string(this->_bonds[Nin + i].dim()) +
+                  std::string(" ") *
+                    (Space_Rdim_max - std::to_string(this->_bonds[Nin + i].dim()).size());
           sprintf(rlbl, "%s", tmpss.c_str());
 
         } else {
@@ -561,8 +562,6 @@ namespace cytnx {
       std::cout << std::string(buffer);
       sprintf(buffer, "%s    -%s-    %s", LallSpace.c_str(), M_dashes.c_str(), "\n");
       std::cout << std::string(buffer);
-      // sprintf(buffer, "%s", "\n");
-      // std::cout << std::string(buffer);
 
     } else {
       sprintf(buffer, "%s     %s     %s", LallSpace.c_str(), M_dashes.c_str(), "\n");
@@ -583,8 +582,9 @@ namespace cytnx {
           tmpss =
             this->_labels[i] + std::string(" ") * (Space_Llabel_max - this->_labels[i].size());
           sprintf(l, "%s %s", tmpss.c_str(), bks.c_str());
-          tmpss = to_string(this->_bonds[i].dim()) +
-                  std::string(" ") * (Space_Ldim_max - to_string(this->_bonds[i].dim()).size());
+          tmpss =
+            std::to_string(this->_bonds[i].dim()) +
+            std::string(" ") * (Space_Ldim_max - std::to_string(this->_bonds[i].dim()).size());
           sprintf(llbl, "%s", tmpss.c_str());
 
         } else {
@@ -603,9 +603,9 @@ namespace cytnx {
 
           sprintf(r, "%s %s", bks.c_str(), this->_labels[Nin + i].c_str());
 
-          tmpss =
-            to_string(this->_bonds[Nin + i].dim()) +
-            std::string(" ") * (Space_Rdim_max - to_string(this->_bonds[Nin + i].dim()).size());
+          tmpss = std::to_string(this->_bonds[Nin + i].dim()) +
+                  std::string(" ") *
+                    (Space_Rdim_max - std::to_string(this->_bonds[Nin + i].dim()).size());
           sprintf(rlbl, "%s", tmpss.c_str());
 
         } else {
@@ -640,19 +640,92 @@ namespace cytnx {
     free(rlbl);
     free(buffer);
   }
+
+  boost::intrusive_ptr<UniTensor_base> DenseUniTensor::get(const std::vector<Accessor> &accessors) {
+    if (accessors.empty()) {
+      if (this->_bonds.empty()) return this->clone();
+      return this->clone_meta();
+    }
+    boost::intrusive_ptr<DenseUniTensor> out_raw = this->clone_meta();
+    std::vector<cytnx_int64> removed;  // bonds to be removed
+    if (this->_is_diag) {
+      if (accessors.size() == 1) {
+        out_raw->_block = this->_block.get(accessors, removed);
+        if (removed.empty()) {  // change dimension of bonds
+          for (cytnx_int64 idx = out_raw->_bonds.size() - 1; idx >= 0; idx--) {
+            out_raw->_bonds[idx]._impl->_dim = out_raw->_block.shape()[0];
+          }
+        } else {  // erase all bonds
+          out_raw->_is_braket_form = false;
+          out_raw->_is_diag = false;
+          out_raw->_rowrank = 0;
+          out_raw->_labels = std::vector<std::string>();
+          out_raw->_bonds = std::vector<Bond>();
+        }
+      } else {  // convert to non-diagonal UniTensor
+        cytnx_error_msg(accessors.size() > 2,
+                        "[ERROR][DenseUniTensor][get] For diagonal UniTensors, only one or two "
+                        "accessor elements are allowed.%s",
+                        "\n");
+        out_raw->_block = this->_block;
+        out_raw->to_dense_();
+        boost::intrusive_ptr<UniTensor_base> out(out_raw);
+        return out->get(accessors);
+      }
+    } else {  // non-diagonal
+      out_raw->_block = this->_block.get(accessors, removed);
+      for (cytnx_int64 idx = removed.size() - 1; idx >= 0; idx--) {
+        out_raw->_labels.erase(out_raw->_labels.begin() + removed[idx]);
+        out_raw->_bonds.erase(out_raw->_bonds.begin() + removed[idx]);
+        if (removed[idx] < this->_rowrank) out_raw->_rowrank--;
+      }
+      // adapt dimensions on bonds
+      auto dims = out_raw->_block.shape();
+      for (cytnx_int64 idx = 0; idx < out_raw->_bonds.size(); idx++) {
+        out_raw->_bonds[idx]._impl->_dim = dims[idx];
+      }
+      // update_braket
+      if (out_raw->is_tag() && !out_raw->_is_braket_form) {
+        out_raw->_is_braket_form = out_raw->_update_braket();
+      }
+    }
+    return boost::intrusive_ptr<UniTensor_base>(out_raw);
+  }
+
+  void DenseUniTensor::set(const std::vector<Accessor> &accessors, const Tensor &rhs) {
+    if (accessors.empty()) {
+      if (this->_bonds.empty()) this->_block.set(accessors, rhs);
+      return;
+    }
+    if (this->_is_diag) {
+      if (accessors.size() == 1) {
+        this->_block.set(accessors, rhs);
+      } else {  // convert to non-diagonal UniTensor
+        cytnx_error_msg(accessors.size() > 2,
+                        "[ERROR][DenseUniTensor][set] For diagonal UniTensors, only one or two "
+                        "accessor elements are allowed.%s",
+                        "\n");
+        this->to_dense_();
+        this->_block.set(accessors, rhs);
+      }
+    } else {  // non-diagonal
+      this->_block.set(accessors, rhs);
+    }
+  }
+
   void DenseUniTensor::reshape_(const std::vector<cytnx_int64> &new_shape,
                                 const cytnx_uint64 &rowrank) {
     cytnx_error_msg(this->is_tag(),
-                    "[ERROR] cannot reshape a tagged UniTensor. suggestion: use untag() first.%s",
+                    "[ERROR] Cannot reshape a tagged UniTensor. suggestion: use untag() first.%s",
                     "\n");
     cytnx_error_msg(rowrank > new_shape.size(),
                     "[ERROR] rowrank cannot larger than the rank of reshaped UniTensor.%s", "\n");
     if (this->is_diag()) {
       // if(new_shape.size()!=2){
+      // cytnx::linalg::Diag() always allocates a brand new Tensor (never shared with any other
+      // UniTensor), so mutating it in place here is safe.
       this->_block = cytnx::linalg::Diag(this->_block);
-      // std::cout << this->_block << std::endl;
       this->_block.reshape_(new_shape);
-      // std::cout << this->_block << std::endl;
       this->Init_by_Tensor(this->_block, false, rowrank, this->_name);
       //}else{
       //    cytnx_error_msg(new_shape[0]!=new_shape[1],"[ERROR] invalid shape. The total elements
@@ -660,14 +733,16 @@ namespace cytnx {
       //    is_diag=True should have rowrank=1.%s","\n");
       //}
     } else {
-      this->_block.reshape_(new_shape);
+      // Build new block metadata via the non-mutating Tensor::reshape() and rebind _block to it,
+      // rather than mutating the (possibly shared) block Tensor in place with reshape_() (#724).
+      this->_block = this->_block.reshape(new_shape);
       this->Init_by_Tensor(this->_block, false, rowrank, this->_name);
     }
   }
   boost::intrusive_ptr<UniTensor_base> DenseUniTensor::reshape(
     const std::vector<cytnx_int64> &new_shape, const cytnx_uint64 &rowrank) {
     cytnx_error_msg(this->is_tag(),
-                    "[ERROR] cannot reshape a tagged UniTensor. suggestion: use untag() first.%s",
+                    "[ERROR] Cannot reshape a tagged UniTensor. suggestion: use untag() first.%s",
                     "\n");
     cytnx_error_msg(rowrank > new_shape.size(),
                     "[ERROR] rowrank cannot larger than the rank of reshaped UniTensor.%s", "\n");
@@ -696,8 +771,10 @@ namespace cytnx {
     // find the index of label:
     for (cytnx_uint64 i = 0; i < indicators.size(); i++) {
       it = std::find(this->_labels.begin(), this->_labels.end(), indicators[i]);
-      cytnx_error_msg(it == this->_labels.end(),
-                      "[ERROR] label '%s' not found in current UniTensor\n", indicators[i].c_str());
+      cytnx_error_msg(
+        it == this->_labels.end(),
+        "[ERROR][DenseUniTensor][combineBond] Label '%s' not found in this UniTensor '%s'.\n",
+        indicators[i].c_str(), this->_name.c_str());
       idx_mapper.push_back(std::distance(this->_labels.begin(), it));
     }
     this->combineBonds(idx_mapper, force);
@@ -715,7 +792,7 @@ namespace cytnx {
     idx_mapper.reserve(this->rank());
 
     cytnx_error_msg(this->_is_diag,
-                    "[ERROR] cannot combineBond on a is_diag=True UniTensor. suggestion: try "
+                    "[ERROR] Cannot combineBond on a is_diag=True UniTensor. suggestion: try "
                     "UniTensor.to_dense()/to_dense_() first.%s",
                     "\n");
 
@@ -746,16 +823,14 @@ namespace cytnx {
 
     // group bonds:
     std::vector<Bond> new_bonds;
-    // std::cout << "idor" << idor << std::endl;
-    // std::cout << "rank" << this->rank() << std::endl;
     for (int i = 0; i < this->rank(); i++) {
       if (i == idor) {
-        Bond tmp = this->_bonds[i];
+        Bond tmp = this->_bonds[i].clone();
         for (int j = 1; j < indicators.size(); j++) {
           if (force)
             tmp._impl->force_combineBond_(this->_bonds[i + j]._impl, false);
           else
-            tmp.combineBond_(this->_bonds[i + j]);
+            tmp = tmp.combineBond(this->_bonds[i + j]);
         }
         new_bonds.push_back(tmp);
         i += indicators.size() - 1;
@@ -773,13 +848,11 @@ namespace cytnx {
     // new shape:
     std::vector<cytnx_int64> new_shape(this->_block.shape().begin(), this->_block.shape().end());
     new_shape[idor] = -1;
-    if (idor + indicators.size() < new_shape.size()) {
-      memcpy(&new_shape[idor + 1], &new_shape[idor + indicators.size()],
-             sizeof(cytnx_int64) * (new_shape.size() - idor - indicators.size()));
-    }
-    new_shape.resize(this->rank());  // rank follows this->_labels.size()!
+    new_shape.erase(new_shape.begin() + idor + 1, new_shape.begin() + idor + indicators.size());
 
-    this->_block.reshape_(new_shape);
+    // Rebind to a freshly-reshaped block instead of mutating the (possibly shared) block Tensor
+    // in place, so other UniTensors sharing this block are not corrupted (#724).
+    this->_block = this->_block.reshape(new_shape);
 
     // change rowrank:
     this->_rowrank = newrowrank;
@@ -802,7 +875,7 @@ namespace cytnx {
     std::vector<cytnx_uint64> old_shape = this->shape();
 
     cytnx_error_msg(this->_is_diag,
-                    "[ERROR] cannot combineBond on a is_diag=True UniTensor. suggestion: try "
+                    "[ERROR] Cannot combineBond on a is_diag=True UniTensor. suggestion: try "
                     "UniTensor.to_dense()/to_dense_() first.%s",
                     "\n");
 
@@ -930,19 +1003,20 @@ namespace cytnx {
   }
 
   boost::intrusive_ptr<UniTensor_base> DenseUniTensor::to_dense() {
-    cytnx_error_msg(!(this->_is_diag),
-                    "[ERROR] to_dense can only operate on UniTensor with is_diag = True.%s", "\n");
-    DenseUniTensor *tmp = this->clone_meta();
+    if (!(this->_is_diag)) {
+      boost::intrusive_ptr<UniTensor_base> out(this);
+      return out;
+    }
+    boost::intrusive_ptr<DenseUniTensor> tmp = this->clone_meta();
     tmp->_block = cytnx::linalg::Diag(this->_block);
     tmp->_is_diag = false;
-    boost::intrusive_ptr<UniTensor_base> out(tmp);
-    return out;
+    return tmp;
   }
   void DenseUniTensor::to_dense_() {
-    cytnx_error_msg(!(this->_is_diag),
-                    "[ERROR] to_dense_ can only operate on UniTensor with is_diag = True.%s", "\n");
-    this->_block = cytnx::linalg::Diag(this->_block);
-    this->_is_diag = false;
+    if (this->_is_diag) {
+      this->_block = cytnx::linalg::Diag(this->_block);
+      this->_is_diag = false;
+    }
   }
 
   boost::intrusive_ptr<UniTensor_base> DenseUniTensor::contract(
@@ -950,18 +1024,19 @@ namespace cytnx {
     const bool &mv_elem_rhs) {
     // checking :
     cytnx_error_msg(rhs->is_blockform(),
-                    "[ERROR] cannot contract non-symmetry UniTensor with symmetry UniTensor%s",
+                    "[ERROR][DenseUniTensor][contract] Cannot contract non-symmetry UniTensor with "
+                    "symmetry UniTensor%s",
                     "\n");
     cytnx_error_msg(this->is_tag() != rhs->is_tag(),
-                    "[ERROR] cannot contract tagged UniTensor with untagged UniTensor.%s", "\n");
-    // cytnx_error_msg(this->is_diag() != rhs->is_diag(),"[ERROR] cannot contract a diagonal
-    // tensor with non-diagonal tensor. [suggestion:] call UniTensor.to_dense/to_dense_
-    // first%s","\n"); get common labels:
+                    "[ERROR][DenseUniTensor][contract] Cannot contract tagged UniTensor with "
+                    "untagged UniTensor.%s",
+                    "\n");
+    // cytnx_error_msg(this->is_diag() != rhs->is_diag(),"[ERROR][DenseUniTensor][contract] Cannot
+    // contract a diagonal tensor with non-diagonal tensor. [suggestion:] call
+    // UniTensor.to_dense/to_dense_ first%s","\n"); get common labels:
     std::vector<std::string> comm_labels;
     std::vector<cytnx_uint64> comm_idx1, comm_idx2;
     vec_intersect_<std::string>(comm_labels, this->labels(), rhs->labels(), comm_idx1, comm_idx2);
-    // std::cout << comm_idx1 << std::endl;
-    // std::cout << comm_idx2 << std::endl;
 
     // output instance:
     DenseUniTensor *tmp = new DenseUniTensor();
@@ -969,14 +1044,13 @@ namespace cytnx {
     tmp->_bonds.clear();
     tmp->_labels.clear();
 
-    if (comm_idx1.size() == 0) {
+    if (comm_idx1.empty()) {
       // process meta
       vec_concatenate_(tmp->_labels, this->labels(), rhs->labels());
 
-      for (cytnx_uint64 i = 0; i < this->_bonds.size(); i++)
-        tmp->_bonds.push_back(this->_bonds[i].clone());
-      for (cytnx_uint64 i = 0; i < rhs->_bonds.size(); i++)
-        tmp->_bonds.push_back(rhs->_bonds[i].clone());
+      tmp->_bonds.reserve(this->_bonds.size() + rhs->_bonds.size());
+      for (const auto &bond : this->_bonds) tmp->_bonds.push_back(bond.clone());
+      for (const auto &bond : rhs->_bonds) tmp->_bonds.push_back(bond.clone());
 
       tmp->_is_tag = this->is_tag();
       tmp->_rowrank = this->rowrank() + rhs->rowrank();
@@ -1004,16 +1078,15 @@ namespace cytnx {
           tmpR = rhs->get_block_().contiguous();
       }
       std::vector<cytnx_int64> old_shape_L(tmpL.shape().begin(), tmpL.shape().end());
-      // vector<cytnx_int64> old_shape_R(tmpR.shape().begin(),tmpR.shape().end());
       std::vector<cytnx_int64> shape_L =
         vec_concatenate(old_shape_L, std::vector<cytnx_int64>(tmpR.shape().size(), 1));
-      // vector<cytnx_int64> shape_R =
-      // vec_concatenate(vector<cytnx_int64>(old_shape_L.size(),1),old_shape_R);
-      tmpL.reshape_(shape_L);
-      // tmpR.reshape_(shape_R);
+      // tmpL may still alias the same Tensor_impl as this->_block (see the "share view!!" copy
+      // above when already contiguous), which may itself be shared with other UniTensors.
+      // Rebind via the non-mutating reshape() instead of reshape_() so we don't transiently (or,
+      // if Kron() throws, permanently) corrupt that shared block's metadata (#724). tmpL is a
+      // local scratch variable not used after Kron(), so no "reshape back" is needed anymore.
+      tmpL = tmpL.reshape(shape_L);
       tmp->_block = linalg::Kron(tmpL, tmpR, false, true);
-      tmpL.reshape_(old_shape_L);
-      // tmpR.reshape_(old_shapeR);
       tmp->_is_diag = false;
 
       //}
@@ -1024,13 +1097,12 @@ namespace cytnx {
       if (this->is_tag()) {
         for (int i = 0; i < comm_idx1.size(); i++)
           cytnx_error_msg(this->_bonds[comm_idx1[i]].type() == rhs->_bonds[comm_idx2[i]].type(),
-                          "[ERROR][DenseUniTensor][contract] cannot contract common label: <%s> @ "
-                          "self bond#%d & rhs bond#%d, BRA-KET mismatch!%s",
-                          this->labels()[comm_idx1[i]].c_str(), comm_idx1[i], comm_idx2[i], "\n");
+                          "[ERROR][DenseUniTensor][contract] A bond with type BRA can only be "
+                          "contracted with type KET. Invalid contraction for label '%s'\n",
+                          this->labels()[comm_idx1[i]].c_str());
       }
 
       // process meta
-      // std::cout << this->rank() << " " << rhs->rank() << std::endl;
       std::vector<cytnx_uint64> non_comm_idx1 = vec_erase(vec_range(this->rank()), comm_idx1);
       std::vector<cytnx_uint64> non_comm_idx2 = vec_erase(vec_range(rhs->rank()), comm_idx2);
 
@@ -1056,7 +1128,7 @@ namespace cytnx {
         } else {
           tmp->_block = linalg::Vectordot(this->_block, rhs->get_block_());
         }
-        tmp->_is_diag = true;
+        tmp->_is_diag = !tmp->_bonds.empty();
       } else {
         if (this->is_diag() != rhs->is_diag()) {
           // diag x dense:
@@ -1074,12 +1146,13 @@ namespace cytnx {
           // Tensor tmpL,tmpR;
           // tmpL = this->_block;
           // tmpR =  rhs->get_block_(); // share view!!
-          // std::cout << "dkd" << std::endl;
-          // std::cout << this->_block.shape() << std::endl;
-          // std::cout << rhs->get_block_().shape() << std::endl;
           tmp->_block = linalg::Tensordot(this->_block, rhs->get_block_(), comm_idx1, comm_idx2,
                                           mv_elem_self, mv_elem_rhs);
         }
+        tmp->_is_diag = false;
+      }
+      if (tmp->_bonds.empty()) {
+        tmp->_block.reshape_({});
         tmp->_is_diag = false;
       }
       tmp->_is_braket_form = tmp->_update_braket();
@@ -1090,7 +1163,19 @@ namespace cytnx {
     return out;
   }
 
+// DenseUniTensor::Norm() (non-deprecated internal virtual) intentionally keeps
+// delegating to the deprecated linalg::Norm free function for one release so the
+// returned rank-0 Tensor's dtype stays bit-identical to the old behavior; the
+// local pragma silences -Wdeprecated-declarations the same way the pybind Norm
+// shims do.
+#if defined(__GNUC__) || defined(__clang__)
+  #pragma GCC diagnostic push
+  #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
   Tensor DenseUniTensor::Norm() const { return linalg::Norm(this->_block); }
+#if defined(__GNUC__) || defined(__clang__)
+  #pragma GCC diagnostic pop
+#endif
   void DenseUniTensor::Trace_(const std::string &a, const std::string &b) {
     // 1) from label to indx.
     cytnx_uint64 ida, idb;
@@ -1118,12 +1203,20 @@ namespace cytnx {
       }
     }
 
+    const bool trace_to_scalar = this->_bonds.size() == 2;
+
     // trace the block:
     if (this->_is_diag) {
       // cytnx_error_msg(true, "[Error] We need linalg.Sum!%s", "\n");
       this->_block = linalg::Sum(this->_block);
+      this->_block.reshape_({});
+      this->_is_diag = false;
     } else {
       this->_block = this->_block.Trace(ida, idb);
+    }
+    if (trace_to_scalar) {
+      this->_block.reshape_({});
+      this->_is_diag = false;
     }
 
     // update rowrank:
@@ -1167,12 +1260,20 @@ namespace cytnx {
       }
     }
 
+    const bool trace_to_scalar = this->_bonds.size() == 2;
+
     // trace the block:
     if (this->_is_diag) {
       // cytnx_error_msg(true, "[Error] We need linalg.Sum!%s", "\n");
       this->_block = linalg::Sum(this->_block);
+      this->_block.reshape_({});
+      this->_is_diag = false;
     } else {
       this->_block = this->_block.Trace(ida, idb);
+    }
+    if (trace_to_scalar) {
+      this->_block.reshape_({});
+      this->_is_diag = false;
     }
 
     // update rowrank:
@@ -1189,35 +1290,49 @@ namespace cytnx {
   }
 
   void DenseUniTensor::Transpose_() {
+    const int rank = this->rank();
     if (this->is_tag()) {
-      // this->_rowrank = this->rank() - this->_rowrank;
-      for (int i = 0; i < this->rank(); i++) {
-        this->_bonds[i].set_type((this->_bonds[i].type() == BD_KET) ? BD_BRA : BD_KET);
-      }
-      this->_is_braket_form = this->_update_braket();
-
-    } else {
-      std::vector<cytnx_int64> new_permute =
-        vec_concatenate(vec_range<cytnx_int64>(this->rowrank(), this->rank()),
-                        vec_range<cytnx_int64>(0, this->rowrank()));
-      this->permute_(new_permute);
-      this->_rowrank = this->rank() - this->_rowrank;
+      // Bond is immutable (#1001): redirect() returns a new Bond, assign it back.
+      for (auto &bond : this->_bonds) bond = bond.redirect();
     }
+    // Make reverse sequence [rank - 1, rank - 2, ..., 0].
+    auto idxorder_view = std::ranges::iota_view(0, rank) | std::views::reverse;
+    std::vector<cytnx_int64> idxorder(idxorder_view.begin(), idxorder_view.end());
+    this->permute_(idxorder, rank - this->_rowrank);
+  };
+
+  void DenseUniTensor::normalize_() {
+    // Divide by the norm carried as an on-device Tensor via the non-deprecated internal Norm()
+    // (whose dtype is Float for Float/ComplexFloat blocks and Double otherwise). Under #941
+    // true-division an integer block promotes to its floating counterpart here (Int32 -> Double),
+    // which is the correct result for a normalization. Keeping the divisor a device Tensor
+    // avoids the device->host->device scalar roundtrip that norm() (which returns a host double)
+    // forces on GPU.
+    this->_block /= this->Norm();
   }
-  void DenseUniTensor::normalize_() { this->_block /= linalg::Norm(this->_block); }
 
   void DenseUniTensor::_save_dispatch(std::fstream &f) const { this->_block._Save(f); }
-  void DenseUniTensor::_load_dispatch(std::fstream &f) { this->_block._Load(f); }
+  void DenseUniTensor::_load_dispatch(std::fstream &f, unsigned int version) {
+    this->_block._Load(f);
+    if (this->rank() == 0) {
+      cytnx_error_msg(this->_block.storage().size() != 1,
+                      "[ERROR][DenseUniTensor::_load_dispatch] rank-0 UniTensor block should have "
+                      "exactly one element.%s",
+                      "\n");
+      this->_block.reshape_(std::vector<cytnx_int64>{});
+    }
+  }
 
   void DenseUniTensor::truncate_(const std::string &bond_label, const cytnx_uint64 &dim) {
     // if it is diagonal tensor, truncate will be done on both index!
     cytnx_error_msg(dim < 1, "[ERROR][DenseUniTensor][truncate] dim should be >0.%s", "\n");
     cytnx_uint64 idx;
     auto it = std::find(this->_labels.begin(), this->_labels.end(), bond_label);
-    cytnx_error_msg(it == this->_labels.end(),
-                    "[ERROR][DenseUniTensor][truncate] Error, bond label does not exist in the "
-                    "current label list.%s",
-                    "\n");
+    cytnx_error_msg(
+      it == this->_labels.end(),
+      "[ERROR][DenseUniTensor][truncate] Error, bond label '%s' does not exist in the "
+      "current label list.\n",
+      bond_label.c_str());
     idx = std::distance(this->_labels.begin(), it);
     cytnx_error_msg(
       idx >= this->_labels.size(),
@@ -1284,10 +1399,10 @@ namespace cytnx {
     if (this->is_tag()) {
       cytnx_error_msg(
         rhs->uten_type() != UTenType.Dense,
-        "[ERROR][DenseUniTensor] cannot perform arithmetic with different type of UniTensor!%s",
+        "[ERROR][DenseUniTensor] Cannot perform arithmetic with different type of UniTensor!%s",
         "\n");
       cytnx_error_msg(!rhs->is_tag(),
-                      "[ERROR][DenseUniTensor] cannot perform arithmetic between tag and un-tag "
+                      "[ERROR][DenseUniTensor] Cannot perform arithmetic between tag and un-tag "
                       "DenseUniTensor!%s",
                       "\n");
       cytnx_error_msg(rhs->rank() != this->rank(),
@@ -1299,25 +1414,51 @@ namespace cytnx {
                         i);
       }
     }
-
-    this->_block += rhs->get_block_();
+    const Tensor &rhs_block = rhs->get_block_();
+    check_dense_unitensor_arithmetic_scalar_structure(this->_block, rhs_block, "Add_");
+    if (this->_is_diag == rhs->_is_diag) {
+      this->_block += rhs_block;
+    } else if (this->_is_diag) {
+      cytnx_error_msg(rhs_block.shape()[0] != this->_block.shape()[0],
+                      "[ERROR][Add_] shape mismatch: diagonal block has length %lld but "
+                      "non-diagonal block has dimension %lld.\n",
+                      (long long)this->_block.shape()[0], (long long)rhs_block.shape()[0]);
+      this->to_dense_();
+      this->_block += rhs_block;
+    } else {
+      cytnx_uint64 n = rhs_block.shape()[0];
+      cytnx_error_msg(
+        this->_block.shape() != std::vector<cytnx_uint64>({n, n}),
+        "[ERROR][Add_] shape mismatch: dense block must be square with dimension matching "
+        "diagonal length %lld.\n",
+        (long long)n);
+      if (this->_block.device() == Device.cpu) {
+        for (cytnx_uint64 i = 0; i < n; i++) {
+          // `this` and `rhs` are independent UniTensors and need not share a
+          // dtype, so the two Scalars here can differ (e.g. Int64 vs Double).
+          // Compute out-of-place (which promotes via Type.type_promote) and
+          // assign back into this->_block, which narrows the promoted result
+          // to the block's dtype.
+          Scalar v = Scalar(this->_block.at({i, i}));
+          v = v + Scalar(rhs_block.at({i}));
+          this->_block.at({i, i}) = v;
+        }
+      } else {
+        this->_block += linalg::Diag(rhs_block);
+      }
+    }
   }
-  void DenseUniTensor::Add_(const Scalar &rhs) {
-    // cout << rhs << endl;
-    //  cytnx_error_msg(this->is_tag(),"[ERROR] cannot perform arithmetic on tagged unitensor
-    //  L.%s","\n");
-    this->_block += rhs;
-  }
+  void DenseUniTensor::Add_(const Scalar &rhs) { this->_block += rhs; }
 
   void DenseUniTensor::Sub_(const boost::intrusive_ptr<UniTensor_base> &rhs) {
     // checking if Bond have same direction:
     if (this->is_tag()) {
       cytnx_error_msg(
         rhs->uten_type() != UTenType.Dense,
-        "[ERROR][DenseUniTensor] cannot perform arithmetic with different type of UniTensor!%s",
+        "[ERROR][DenseUniTensor] Cannot perform arithmetic with different type of UniTensor!%s",
         "\n");
       cytnx_error_msg(!rhs->is_tag(),
-                      "[ERROR][DenseUniTensor] cannot perform arithmetic between tag and un-tag "
+                      "[ERROR][DenseUniTensor] Cannot perform arithmetic between tag and un-tag "
                       "DenseUniTensor!%s",
                       "\n");
       cytnx_error_msg(rhs->rank() != this->rank(),
@@ -1329,15 +1470,45 @@ namespace cytnx {
                         i);
       }
     }
-    this->_block -= rhs->get_block_();
+    const Tensor &rhs_block = rhs->get_block_();
+    check_dense_unitensor_arithmetic_scalar_structure(this->_block, rhs_block, "Sub_");
+    if (this->_is_diag == rhs->_is_diag) {
+      this->_block -= rhs_block;
+    } else if (this->_is_diag) {
+      cytnx_error_msg(rhs_block.shape()[0] != this->_block.shape()[0],
+                      "[ERROR][Sub_] shape mismatch: diagonal block has length %lld but "
+                      "non-diagonal block has dimension %lld.\n",
+                      (long long)this->_block.shape()[0], (long long)rhs_block.shape()[0]);
+      this->to_dense_();
+      this->_block -= rhs_block;
+    } else {
+      cytnx_uint64 n = rhs_block.shape()[0];
+      cytnx_error_msg(
+        this->_block.shape() != std::vector<cytnx_uint64>({n, n}),
+        "[ERROR][Sub_] shape mismatch: dense block must be square with dimension matching "
+        "diagonal length %lld.\n",
+        (long long)n);
+      if (this->_block.device() == Device.cpu) {
+        for (cytnx_uint64 i = 0; i < n; i++) {
+          // See the analogous comment in Add_(): compute out-of-place (which
+          // promotes across the two independent UniTensors' potentially
+          // differing dtypes) and narrow back on assignment into this->_block.
+          Scalar v = Scalar(this->_block.at({i, i}));
+          v = v - Scalar(rhs_block.at({i}));
+          this->_block.at({i, i}) = v;
+        }
+      } else {
+        this->_block -= linalg::Diag(rhs_block);
+      }
+    }
   }
   void DenseUniTensor::Sub_(const Scalar &rhs) {
-    // cytnx_error_msg(this->is_tag(),"[ERROR] cannot perform arithmetic on tagged unitensor
+    // cytnx_error_msg(this->is_tag(),"[ERROR] Cannot perform arithmetic on tagged unitensor
     // L.%s","\n");
     this->_block -= rhs;
   }
   void DenseUniTensor::lSub_(const Scalar &lhs) {
-    // cytnx_error_msg(this->is_tag(),"[ERROR] cannot perform arithmetic on tagged unitensor
+    // cytnx_error_msg(this->is_tag(),"[ERROR] Cannot perform arithmetic on tagged unitensor
     // R.%s","\n");
     this->_block = lhs - this->_block;
   }
@@ -1347,10 +1518,10 @@ namespace cytnx {
     if (this->is_tag()) {
       cytnx_error_msg(
         rhs->uten_type() != UTenType.Dense,
-        "[ERROR][DenseUniTensor] cannot perform arithmetic with different type of UniTensor!%s",
+        "[ERROR][DenseUniTensor] Cannot perform arithmetic with different type of UniTensor!%s",
         "\n");
       cytnx_error_msg(!rhs->is_tag(),
-                      "[ERROR][DenseUniTensor] cannot perform arithmetic between tag and un-tag "
+                      "[ERROR][DenseUniTensor] Cannot perform arithmetic between tag and un-tag "
                       "DenseUniTensor!%s",
                       "\n");
       cytnx_error_msg(rhs->rank() != this->rank(),
@@ -1362,10 +1533,38 @@ namespace cytnx {
                         i);
       }
     }
-    this->_block *= rhs->get_block_();
+    const Tensor &rhs_block = rhs->get_block_();
+    check_dense_unitensor_arithmetic_scalar_structure(this->_block, rhs_block, "Mul_");
+    if (this->_is_diag == rhs->_is_diag) {
+      this->_block *= rhs_block;
+    } else if (this->_is_diag) {
+      cytnx_error_msg(rhs_block.shape()[0] != this->_block.shape()[0],
+                      "[ERROR][Mul_] shape mismatch: diagonal block has length %lld but "
+                      "non-diagonal block has dimension %lld.\n",
+                      (long long)this->_block.shape()[0], (long long)rhs_block.shape()[0]);
+      this->to_dense_();
+      this->_block *= rhs_block;
+    } else {
+      cytnx_uint64 n = rhs_block.shape()[0];
+      cytnx_error_msg(
+        this->_block.shape() != std::vector<cytnx_uint64>({n, n}),
+        "[ERROR][Mul_] shape mismatch: dense block must be square with dimension matching "
+        "diagonal length %lld.\n",
+        (long long)n);
+      if (this->_block.device() == Device.cpu) {
+        Tensor lhs_diag = linalg::Diag(this->_block);
+        lhs_diag *= rhs_block;
+        this->_block.storage().set_zeros();
+        for (cytnx_uint64 i = 0; i < n; i++) {
+          this->_block.at({i, i}) = Scalar(lhs_diag.at({i}));
+        }
+      } else {
+        this->_block *= linalg::Diag(rhs_block);
+      }
+    }
   }
   void DenseUniTensor::Mul_(const Scalar &rhs) {
-    // cytnx_error_msg(this->is_tag(),"[ERROR] cannot perform arithmetic on tagged unitensor
+    // cytnx_error_msg(this->is_tag(),"[ERROR] Cannot perform arithmetic on tagged unitensor
     // L.%s","\n");
     this->_block *= rhs;
   }
@@ -1375,10 +1574,10 @@ namespace cytnx {
     if (this->is_tag()) {
       cytnx_error_msg(
         rhs->uten_type() != UTenType.Dense,
-        "[ERROR][DenseUniTensor] cannot perform arithmetic with different type of UniTensor!%s",
+        "[ERROR][DenseUniTensor] Cannot perform arithmetic with different type of UniTensor!%s",
         "\n");
       cytnx_error_msg(!rhs->is_tag(),
-                      "[ERROR][DenseUniTensor] cannot perform arithmetic between tag and un-tag "
+                      "[ERROR][DenseUniTensor] Cannot perform arithmetic between tag and un-tag "
                       "DenseUniTensor!%s",
                       "\n");
       cytnx_error_msg(rhs->rank() != this->rank(),
@@ -1390,21 +1589,37 @@ namespace cytnx {
                         i);
       }
     }
-    this->_block /= rhs->get_block_();
+    const Tensor &rhs_block = rhs->get_block_();
+    check_dense_unitensor_arithmetic_scalar_structure(this->_block, rhs_block, "Div_");
+    if (this->_is_diag == rhs->_is_diag) {
+      this->_block /= rhs_block;
+    } else if (this->_is_diag) {
+      cytnx_error_msg(rhs_block.shape()[0] != this->_block.shape()[0],
+                      "[ERROR][Div_] shape mismatch: diagonal block has length %lld but "
+                      "non-diagonal block has dimension %lld.\n",
+                      (long long)this->_block.shape()[0], (long long)rhs_block.shape()[0]);
+      this->to_dense_();
+      this->_block /= rhs_block;
+    } else {
+      cytnx_error_msg(true,
+                      "[ERROR][Div_] Dividing a non-diagonal DenseUniTensor by a diagonal one "
+                      "leads to divisions by zero off the diagonal!%s",
+                      "\n");
+    }
   }
   void DenseUniTensor::Div_(const Scalar &rhs) {
-    // cytnx_error_msg(this->is_tag(),"[ERROR] cannot perform arithmetic on tagged unitensor
+    // cytnx_error_msg(this->is_tag(),"[ERROR] Cannot perform arithmetic on tagged unitensor
     // L.%s","\n");
     this->_block /= rhs;
   }
   void DenseUniTensor::lDiv_(const Scalar &lhs) {
-    // cytnx_error_msg(this->is_tag(),"[ERROR] cannot perform arithmetic on tagged unitensor
+    // cytnx_error_msg(this->is_tag(),"[ERROR] Cannot perform arithmetic on tagged unitensor
     // R.%s","\n");
     this->_block = lhs / this->_block;
   }
 
-  void _DN_from_DN(DenseUniTensor *ths, DenseUniTensor *rhs, const bool &force) {
-    if (!force) {
+  void _DN_from_DN(DenseUniTensor *ths, DenseUniTensor *rhs, bool force) {
+    if (!force && !ths->bonds().empty() && !rhs->bonds().empty()) {
       // more checking:
       if ((int(ths->bond_(0).type()) != bondType::BD_NONE) &&
           (int(rhs->bond_(0).type()) != bondType::BD_NONE)) {
@@ -1418,8 +1633,8 @@ namespace cytnx {
     ths->_block = rhs->_block.clone();
   }
 
-  void _DN_from_BK(DenseUniTensor *ths, BlockUniTensor *rhs, const bool &force) {
-    if (!force) {
+  void _DN_from_BK(DenseUniTensor *ths, BlockUniTensor *rhs, bool force) {
+    if (!force && !ths->bonds().empty()) {
       // more checking:
       if (int(ths->bond_(0).type()) != bondType::BD_NONE) {
         for (int i = 0; i < ths->bonds().size(); i++) {
@@ -1444,23 +1659,70 @@ namespace cytnx {
       auto elem = rhs->at_for_sparse(cart);
       if (elem.exists()) {
         ths->_block.at(cart) = Scalar(elem);
+      } else {
+        ths->_block.at(cart) = 0;
       }
     }
   }
 
-  void DenseUniTensor::from_(const boost::intrusive_ptr<UniTensor_base> &rhs, const bool &force) {
+  void _DN_from_BKF(DenseUniTensor *ths, BlockFermionicUniTensor *rhs, bool force) {
+    if (!force && !ths->bonds().empty()) {
+      // more checking:
+      if (int(ths->bond_(0).type()) != bondType::BD_NONE) {
+        for (int i = 0; i < ths->bonds().size(); i++) {
+          cytnx_error_msg(
+            ths->bond_(i).type() != rhs->bond_(i).type(),
+            "[ERROR] Conversion BlockFermionicUniTensor -> DenseUniTensor cannot be made, because "
+            "force=false, both UniTensors have directional bonds, and the directions mismatch.%s",
+            "\n");
+        }
+      }
+    }
+
+    cytnx_uint64 total_elem = ths->_block.storage().size();
+
+    std::vector<cytnx_uint64> stride_rhs(rhs->shape().size(), 1);
+    for (int i = (rhs->rank() - 2); i >= 0; i--) {
+      stride_rhs[i] = stride_rhs[i + 1] * rhs->shape()[i + 1];
+    }
+
+    auto rhsapplied = rhs->apply();
+    // moving element:
+    for (cytnx_uint64 i = 0; i < total_elem; i++) {
+      auto cart = c2cartesian(i, stride_rhs);
+      auto elem = rhsapplied->at_for_sparse(cart);
+      if (elem.exists()) {
+        ths->_block.at(cart) = Scalar(elem);
+      } else {
+        ths->_block.at(cart) = 0;
+      }
+    }
+  }
+
+  void DenseUniTensor::from_(const boost::intrusive_ptr<UniTensor_base> &rhs, bool force,
+                             cytnx_double tol) {
     // checking shape:
     cytnx_error_msg(this->shape() != rhs->shape(), "[ERROR][from_] shape does not match.%s", "\n");
+
+    // a diagonal target keeps only a rank-1 block, which the sparse->dense at(cart) fill cannot
+    // index
+    cytnx_error_msg(this->is_diag() && (rhs->uten_type() == UTenType.Block ||
+                                        rhs->uten_type() == UTenType.BlockFermionic),
+                    "[ERROR][from_] Cannot convert a Block/BlockFermionicUniTensor into a diagonal "
+                    "DenseUniTensor.%s",
+                    "\n");
 
     if (rhs->uten_type() == UTenType.Dense) {
       _DN_from_DN(this, (DenseUniTensor *)(rhs.get()), force);
     } else if (rhs->uten_type() == UTenType.Block) {
       _DN_from_BK(this, (BlockUniTensor *)(rhs.get()), force);
+    } else if (rhs->uten_type() == UTenType.BlockFermionic) {
+      _DN_from_BKF(this, (BlockFermionicUniTensor *)(rhs.get()), force);
     } else {
-      cytnx_error_msg(true, "[ERROR] unsupport conversion of UniTensor from %s => DenseUniTensor\n",
+      cytnx_error_msg(true,
+                      "[ERROR] Unsupported conversion of UniTensor from %s => DenseUniTensor\n",
                       UTenType.getname(rhs->uten_type()).c_str());
     }
   }
 
 }  // namespace cytnx
-#endif

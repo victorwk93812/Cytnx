@@ -19,9 +19,7 @@
 #include "Generator.hpp"
 #include <random>
 
-#ifdef BACKEND_TORCH
-#else
-  #include "backend/Scalar.hpp"
+#include "backend/Scalar.hpp"
 
 // namespace cytnx{
 namespace cytnx {
@@ -29,7 +27,6 @@ namespace cytnx {
     extern std::random_device __static_random_device;
   }
 
-  using namespace cytnx;
   /// @cond
   class UniTensorType_class {
    public:
@@ -50,7 +47,7 @@ namespace cytnx {
    *  Block          |  2, block UniTensor
    *  BlockFermionic |  3, fermionic UniTensor (block form)
    *
-   *  @warning the type \em Sparse is deprecated. Use \em Block instead.
+   *  @warning the type \em Sparse is deprecated. Use \em Block instead or create a \em LinOp.
    *  @see UniTensor::uten_type(), UniTensor::uten_type_str()
    */
 
@@ -58,7 +55,6 @@ namespace cytnx {
 
   /// @cond
   // class DenseUniTensor;
-  // class SparseUniTensor;
   class UniTensor_base : public intrusive_ptr_base<UniTensor_base> {
    public:
     int uten_type_id;  // the unitensor type id.
@@ -69,6 +65,7 @@ namespace cytnx {
     std::string _name;
     std::vector<std::string> _labels;
     std::vector<Bond> _bonds;
+    std::vector<Symmetry> syms_cache;
 
     bool _update_braket() {
       if (_bonds.size() == 0) return false;
@@ -90,7 +87,6 @@ namespace cytnx {
 
     friend class UniTensor;  // allow wrapper to access the private elems
     friend class DenseUniTensor;
-    // friend class SparseUniTensor;
     friend class BlockUniTensor;
     friend class BlockFermionicUniTensor;
 
@@ -125,11 +121,10 @@ namespace cytnx {
       return -1;
     }
     const std::vector<Bond> &bonds() const { return this->_bonds; }
-    std::vector<Bond> &bonds() { return this->_bonds; }
 
     Bond &bond_(const cytnx_uint64 &idx) {
-      cytnx_error_msg(idx >= this->_bonds.size(), "[ERROR][bond] index %d out of bound, total %d\n",
-                      idx, this->_bonds.size());
+      cytnx_error_msg(idx >= this->rank(), "[ERROR][bond] index %d out of bound, total %d\n", idx,
+                      this->rank());
       return this->_bonds[idx];
     }
 
@@ -142,8 +137,18 @@ namespace cytnx {
     }
 
     const std::string &name() const { return this->_name; }
-    cytnx_uint64 rank() const { return this->_labels.size(); }
-    void set_name(const std::string &in) { this->_name = in; }
+    cytnx_uint64 rank() const {
+      cytnx_error_msg(this->_labels.size() != this->_bonds.size(),
+                      "[ERROR][UniTensor_base][rank] inconsistent metadata: labels.size()=%zu, "
+                      "bonds.size()=%zu.%s",
+                      this->_labels.size(), this->_bonds.size(), "\n");
+      return this->_labels.size();
+    }
+    void set_name_(const std::string &in) { this->_name = in; }
+    [[deprecated("Please use set_name_(const std::string &in) instead.")]] void set_name(
+      const std::string &in) {
+      this->set_name_(in);
+    }
 
     /**
      * @brief Set a label
@@ -154,9 +159,9 @@ namespace cytnx {
      * 1. \p oldlabel should exist in this UniTensor.
      * 2. The new label \p new_label cannot be the same as other existing labels (no duplicate
      * labels allowed).
-     * @see set_label(const cytnx_int64 &inx, const std::string &new_label)
+     * @see set_label_(const cytnx_int64 &inx, const std::string &new_label)
      */
-    void set_label(const std::string &oldlabel, const std::string &new_label) {
+    void set_label_(const std::string &oldlabel, const std::string &new_label) {
       cytnx_int64 idx;
       auto res = std::find(this->_labels.begin(), this->_labels.end(), oldlabel);
       cytnx_error_msg(res == this->_labels.end(), "[ERROR] label %s not exists.\n",
@@ -178,7 +183,7 @@ namespace cytnx {
                       "\n");
       this->_labels[idx] = new_label;
     }
-    void set_label(const cytnx_int64 &inx, const std::string &new_label) {
+    void set_label_(const cytnx_int64 &inx, const std::string &new_label) {
       cytnx_error_msg(inx < 0, "[ERROR] index is negative%s", "\n");
       cytnx_error_msg(inx >= this->_labels.size(), "[ERROR] index exceed the rank of UniTensor%s",
                       "\n");
@@ -195,19 +200,36 @@ namespace cytnx {
                       "\n");
       this->_labels[inx] = new_label;
     }
+    [[deprecated(
+      "Please use set_label_(const std::string &oldlabel, const std::string "
+      "&new_label) instead.")]] void
+      set_label(const std::string &oldlabel, const std::string &new_label) {
+      this->set_label_(oldlabel, new_label);
+    }
+    [[deprecated(
+      "Please use set_label_(const cytnx_int64 &inx, const std::string &new_label) "
+      "instead.")]] void
+      set_label(const cytnx_int64 &inx, const std::string &new_label) {
+      this->set_label_(inx, new_label);
+    }
 
-    void set_labels(const std::vector<std::string> &new_labels);
+    [[deprecated("Please use relabel_(const std::vector<std::string> &new_labels) instead.")]] void
+      set_labels(const std::vector<std::string> &new_labels);
     void relabel_(const std::vector<std::string> &new_labels);  // implemented
-    void relabels_(const std::vector<std::string> &new_labels);  // implemented
+    [[deprecated("Please use relabel_(const std::vector<std::string> &new_labels) instead.")]] void
+      relabels_(const std::vector<std::string> &new_labels);  // implemented
     void relabel_(const std::vector<std::string> &old_labels,
                   const std::vector<std::string> &new_labels);  // implemented
-    void relabels_(const std::vector<std::string> &old_labels,
-                   const std::vector<std::string> &new_labels);  // implemented
+    [[deprecated(
+      "Please use relabel_(const std::vector<std::string> &old_labels, const "
+      "std::vector<std::string> &new_labels) instead.")]] void
+      relabels_(const std::vector<std::string> &old_labels,
+                const std::vector<std::string> &new_labels);  // implemented
     void relabel_(const std::string &old_label, const std::string &new_label) {
-      this->set_label(old_label, new_label);
+      this->set_label_(old_label, new_label);
     }
     void relabel_(const cytnx_int64 &inx, const std::string &new_label) {
-      this->set_label(inx, new_label);
+      this->set_label_(inx, new_label);
     }
 
     int uten_type() { return this->uten_type_id; }
@@ -226,7 +248,6 @@ namespace cytnx {
                                 const cytnx_int64 &rowrank = -1, const std::string &name = "");
     virtual std::vector<cytnx_uint64> shape() const;
     virtual std::vector<bool> signflip() const;
-    virtual std::vector<bool> &signflip_();
     virtual bool is_blockform() const;
     virtual bool is_contiguous() const;
     virtual void to_(const int &device);
@@ -257,9 +278,13 @@ namespace cytnx {
                                      const cytnx_int64 &rowrank = -1);
     virtual void permute_nosignflip_(const std::vector<std::string> &mapper,
                                      const cytnx_int64 &rowrank = -1);
-
     // virtual void permute_(const std::vector<cytnx_int64> &mapper, const cytnx_int64 &rowrank =
     // -1);
+
+    virtual void twist_(const cytnx_int64 &idx);
+    virtual void twist_(const std::string &label);
+    virtual void fermion_twists_();
+
     virtual boost::intrusive_ptr<UniTensor_base> contiguous_();
     virtual boost::intrusive_ptr<UniTensor_base> contiguous();
     virtual boost::intrusive_ptr<UniTensor_base> apply_();
@@ -272,16 +297,18 @@ namespace cytnx {
 
     virtual cytnx_uint64 Nblocks() const { return 0; };
     virtual Tensor get_block(const cytnx_uint64 &idx = 0) const;  // return a copy of block
-    virtual Tensor get_block(const std::vector<cytnx_int64> &qnum,
+    // qidx holds one sector index per bond (a position in the bond's qnum list, not a
+    // quantum-number charge); the block whose sectors match qidx is selected.
+    virtual Tensor get_block(const std::vector<cytnx_int64> &qidx,
                              const bool &force) const;  // return a copy of block
 
     virtual const Tensor &get_block_(const cytnx_uint64 &idx = 0)
       const;  // return a share view of block, this only work for non-symm tensor.
-    virtual const Tensor &get_block_(const std::vector<cytnx_int64> &qnum,
+    virtual const Tensor &get_block_(const std::vector<cytnx_int64> &qidx,
                                      const bool &force) const;  // return a copy of block
     virtual Tensor &get_block_(const cytnx_uint64 &idx = 0);  // return a share view of block, this
                                                               // only work for non-symm tensor.
-    virtual Tensor &get_block_(const std::vector<cytnx_int64> &qnum,
+    virtual Tensor &get_block_(const std::vector<cytnx_int64> &qidx,
                                const bool &force);  // return a copy of block
     virtual bool same_data(const boost::intrusive_ptr<UniTensor_base> &rhs) const;
 
@@ -291,9 +318,8 @@ namespace cytnx {
 
     virtual void put_block(const Tensor &in, const cytnx_uint64 &idx = 0);
     virtual void put_block_(Tensor &in, const cytnx_uint64 &idx = 0);
-    virtual void put_block(const Tensor &in, const std::vector<cytnx_int64> &qnum,
-                           const bool &force);
-    virtual void put_block_(Tensor &in, const std::vector<cytnx_int64> &qnum, const bool &force);
+    virtual void put_block(const Tensor &in, const std::vector<cytnx_int64> &qidx);
+    virtual void put_block_(Tensor &in, const std::vector<cytnx_int64> &qidx);
 
     // this will only work on non-symm tensor (DenseUniTensor)
     virtual boost::intrusive_ptr<UniTensor_base> get(const std::vector<Accessor> &accessors);
@@ -344,6 +370,11 @@ namespace cytnx {
     virtual std::vector<Symmetry> syms() const;
 
     // arithmetic
+    // internal/advanced: the UniTensor-vs-UniTensor overloads below (Add_/Mul_/Sub_/Div_
+    // taking a boost::intrusive_ptr<UniTensor_base>) are not TN operations; python surface
+    // removed per #934. See operator+(const UniTensor&, const UniTensor&) in
+    // include/linalg.hpp for the full rationale. The Scalar overloads (scalar scaling)
+    // remain fully public, including from python.
     virtual void Add_(const boost::intrusive_ptr<UniTensor_base> &rhs);
     virtual void Add_(const Scalar &rhs);
 
@@ -371,7 +402,7 @@ namespace cytnx {
     virtual boost::intrusive_ptr<UniTensor_base> Dagger();
     virtual void Dagger_();
 
-    virtual void tag();
+    virtual void tag_();
 
     virtual void truncate_(const std::string &label, const cytnx_uint64 &dim);
     virtual void truncate_(const cytnx_int64 &bond_idx, const cytnx_uint64 &dim);
@@ -424,9 +455,8 @@ namespace cytnx {
     virtual const cytnx_int16 &at_for_sparse(const std::vector<cytnx_uint64> &locator,
                                              const cytnx_int16 &aux) const;
 
-    virtual void from_(const boost::intrusive_ptr<UniTensor_base> &rhs, const bool &force,
-                       const cytnx_double &tol);
-    virtual void from_(const boost::intrusive_ptr<UniTensor_base> &rhs, const bool &force);
+    virtual void from_(const boost::intrusive_ptr<UniTensor_base> &rhs, bool force,
+                       cytnx_double tol = 0.);
 
     virtual void group_basis_();
     virtual const std::vector<cytnx_uint64> &get_qindices(const cytnx_uint64 &bidx) const;
@@ -435,7 +465,7 @@ namespace cytnx {
     virtual vec2d<cytnx_uint64> &get_itoi();
 
     virtual void _save_dispatch(std::fstream &f) const;
-    virtual void _load_dispatch(std::fstream &f);
+    virtual void _load_dispatch(std::fstream &f, unsigned int version);
 
     virtual ~UniTensor_base(){};
   };
@@ -448,10 +478,11 @@ namespace cytnx {
    public:
     Tensor _block;
     std::vector<Tensor> _interface_block;  // this is serves as interface for get_blocks_();
-    DenseUniTensor *clone_meta() const {
-      DenseUniTensor *tmp = new DenseUniTensor();
+    boost::intrusive_ptr<DenseUniTensor> clone_meta() const {
+      boost::intrusive_ptr<DenseUniTensor> tmp(new DenseUniTensor());
       tmp->_bonds = vec_clone(this->_bonds);
       tmp->_labels = this->_labels;
+      tmp->syms_cache = vec_clone(this->syms_cache);
       tmp->_is_braket_form = this->_is_braket_form;
       tmp->_rowrank = this->_rowrank;
       tmp->_is_diag = this->_is_diag;
@@ -510,18 +541,16 @@ namespace cytnx {
     }
 
     boost::intrusive_ptr<UniTensor_base> set_rowrank(const cytnx_uint64 &new_rowrank) const {
-      DenseUniTensor *out_raw = this->clone_meta();
+      boost::intrusive_ptr<DenseUniTensor> out_raw = this->clone_meta();
       out_raw->_block = this->_block;
       out_raw->set_rowrank_(new_rowrank);
-      boost::intrusive_ptr<UniTensor_base> out(out_raw);
-      return out;
+      return out_raw;
     }
 
     boost::intrusive_ptr<UniTensor_base> clone() const {
-      DenseUniTensor *tmp = this->clone_meta();
+      boost::intrusive_ptr<DenseUniTensor> tmp = this->clone_meta();
       tmp->_block = this->_block.clone();
-      boost::intrusive_ptr<UniTensor_base> out(tmp);
-      return out;
+      return tmp;
     };
     bool is_contiguous() const { return this->_block.is_contiguous(); }
     unsigned int dtype() const { return this->_block.dtype(); }
@@ -553,6 +582,20 @@ namespace cytnx {
     void permute_(const std::vector<cytnx_int64> &mapper, const cytnx_int64 &rowrank = -1);
     void permute_(const std::vector<std::string> &mapper, const cytnx_int64 &rowrank = -1);
 
+    void twist_(const cytnx_int64 &idx) override {
+      // do nothing for bosonic UniTensor
+      return;
+    }
+    void twist_(const std::string &label) override {
+      // do nothing for bosonic UniTensor
+      return;
+    }
+
+    void fermion_twists_() override {
+      // do nothing for bosonic UniTensor
+      return;
+    }
+
     boost::intrusive_ptr<UniTensor_base> relabel(const std::vector<std::string> &new_labels);
     boost::intrusive_ptr<UniTensor_base> relabels(const std::vector<std::string> &new_labels);
 
@@ -577,9 +620,8 @@ namespace cytnx {
                                                  const std::string &new_label);
 
     boost::intrusive_ptr<UniTensor_base> astype(const unsigned int &dtype) const {
-      DenseUniTensor *tmp = this->clone_meta();
+      boost::intrusive_ptr<DenseUniTensor> tmp = this->clone_meta();
       tmp->_block = this->_block.astype(dtype);
-      boost::intrusive_ptr<UniTensor_base> out(tmp);
       return tmp;
     }
 
@@ -590,7 +632,11 @@ namespace cytnx {
     }
 
     boost::intrusive_ptr<UniTensor_base> contiguous_() {
-      this->_block.contiguous_();
+      // Rebind _block to the non-mutating Tensor::contiguous() result instead of calling
+      // contiguous_() in place, so a block Tensor shared with another UniTensor (e.g. via
+      // relabel()) is not corrupted (#724). Tensor::contiguous() is cheap when the block is
+      // already contiguous (no data copy; same impl returned).
+      this->_block = this->_block.contiguous();
       return boost::intrusive_ptr<UniTensor_base>(this);
     }
     boost::intrusive_ptr<UniTensor_base> contiguous() {
@@ -599,10 +645,9 @@ namespace cytnx {
         boost::intrusive_ptr<UniTensor_base> out(this);
         return out;
       } else {
-        DenseUniTensor *tmp = this->clone_meta();
+        boost::intrusive_ptr<DenseUniTensor> tmp = this->clone_meta();
         tmp->_block = this->_block.contiguous();
-        boost::intrusive_ptr<UniTensor_base> out(tmp);
-        return out;
+        return tmp;
       }
     }
 
@@ -618,57 +663,78 @@ namespace cytnx {
     void print_diagram(const bool &bond_info = false) const;
     void print_blocks(const bool &full_info = true) const;
     void print_block(const cytnx_int64 &idx, const bool &full_info = true) const;
-    Tensor get_block(const cytnx_uint64 &idx = 0) const { return this->_block.clone(); }
+    Tensor get_block() const { return this->_block.clone(); }
+    Tensor get_block(const cytnx_uint64 &idx) const {
+      cytnx_error_msg(idx != 0,
+                      "[ERROR][DenseUniTensor] Dense tensor has only one block, block number %llu "
+                      "invalid. Use get_block(0).\n",
+                      (unsigned long long)idx);
+      return this->_block.clone();
+    }
 
-    Tensor get_block(const std::vector<cytnx_int64> &qnum, const bool &force) const {
+    Tensor get_block(const std::vector<cytnx_int64> &qidx, const bool &force) const {
       cytnx_error_msg(
-        true, "[ERROR][DenseUniTensor] try to get_block() using qnum on a non-symmetry UniTensor%s",
+        true, "[ERROR][DenseUniTensor] try to get_block() using qidx on a non-symmetry UniTensor%s",
         "\n");
       return Tensor();
     }
     // return a share view of block, this only work for non-symm tensor.
-    const Tensor &get_block_(const std::vector<cytnx_int64> &qnum, const bool &force) const {
+    const Tensor &get_block_(const std::vector<cytnx_int64> &qidx, const bool &force) const {
       cytnx_error_msg(
         true,
-        "[ERROR][DenseUniTensor] try to get_block_() using qnum on a non-symmetry UniTensor%s",
+        "[ERROR][DenseUniTensor] try to get_block_() using qidx on a non-symmetry UniTensor%s",
         "\n");
       return this->_block;
     }
-    Tensor &get_block_(const std::vector<cytnx_int64> &qnum, const bool &force) {
+    Tensor &get_block_(const std::vector<cytnx_int64> &qidx, const bool &force) {
       cytnx_error_msg(
         true,
-        "[ERROR][DenseUniTensor] try to get_block_() using qnum on a non-symmetry UniTensor%s",
+        "[ERROR][DenseUniTensor] try to get_block_() using qidx on a non-symmetry UniTensor%s",
         "\n");
       return this->_block;
     }
 
     // return a share view of block, this only work for non-symm tensor.
-    Tensor &get_block_(const cytnx_uint64 &idx = 0) { return this->_block; }
+    Tensor &get_block_() { return this->_block; }
+    Tensor &get_block_(const cytnx_uint64 &idx) {
+      cytnx_error_msg(idx != 0,
+                      "[ERROR][DenseUniTensor] Dense tensor has only one block, block number %llu "
+                      "invalid. Use get_block_(0).\n",
+                      (unsigned long long)idx);
+      return this->_block;
+    }
     // return a share view of block, this only work for non-symm tensor.
-    const Tensor &get_block_(const cytnx_uint64 &idx = 0) const { return this->_block; }
+    const Tensor &get_block_() const { return this->_block; }
+    const Tensor &get_block_(const cytnx_uint64 &idx) const {
+      cytnx_error_msg(idx != 0,
+                      "[ERROR][DenseUniTensor] Dense tensor has only one block, block number %llu "
+                      "invalid. Use get_block_(0).\n",
+                      (unsigned long long)idx);
+      return this->_block;
+    }
 
     cytnx_uint64 Nblocks() const { return 1; };
     std::vector<Tensor> get_blocks() const {
       std::vector<Tensor> out;
       cytnx_error_msg(
-        true, "[ERROR][DenseUniTensor] cannot use get_blocks(), use get_block() instead!%s", "\n");
+        true, "[ERROR][DenseUniTensor] Cannot use get_blocks(), use get_block() instead!%s", "\n");
       return out;  // this will not share memory!!
     }
     const std::vector<Tensor> &get_blocks_(const bool &silent = false) const {
       cytnx_error_msg(
-        true, "[ERROR][DenseUniTensor] cannot use get_blocks_(), use get_block_() instead!%s",
+        true, "[ERROR][DenseUniTensor] Cannot use get_blocks_(), use get_block_() instead!%s",
         "\n");
       return this->_interface_block;  // this will not share memory!!
     }
     std::vector<Tensor> &get_blocks_(const bool &silent = false) {
       cytnx_error_msg(
-        true, "[ERROR][DenseUniTensor] cannot use get_blocks_(), use get_block_() instead!%s",
+        true, "[ERROR][DenseUniTensor] Cannot use get_blocks_(), use get_block_() instead!%s",
         "\n");
       return this->_interface_block;  // this will not share memory!!
     }
 
-    void put_block(const Tensor &in, const cytnx_uint64 &idx = 0) {
-      // We don't check the dtype for DenseUniTensor, since it'll be more convinent to change
+    void put_block(const Tensor &in) {
+      // We don't check the dtype for DenseUniTensor, since it'll be more convenient to change
       // DenseUniTensor's dtype
 
       // cytnx_error_msg(in.dtype() != this->dtype(),
@@ -684,18 +750,25 @@ namespace cytnx {
       if (this->is_diag()) {
         cytnx_error_msg(
           in.shape() != this->_block.shape(),
-          "[ERROR][DenseUniTensor] put_block, the input tensor shape does not match.%s", "\n");
+          "[ERROR][DenseUniTensor][put_block] the input tensor shape does not match.%s", "\n");
         this->_block = in.clone();
       } else {
         cytnx_error_msg(
           in.shape() != this->shape(),
-          "[ERROR][DenseUniTensor] put_block, the input tensor shape does not match.%s", "\n");
+          "[ERROR][DenseUniTensor][put_block] the input tensor shape does not match.%s", "\n");
         this->_block = in.clone();
       }
+    }
+    void put_block(const Tensor &in, const cytnx_uint64 &idx) {
+      cytnx_error_msg(idx != 0,
+                      "[ERROR][DenseUniTensor] Dense tensor has only one block, block number %llu "
+                      "invalid. Use put_block(0).\n",
+                      (unsigned long long)idx);
+      put_block(in);
     }
     // share view of the block
-    void put_block_(Tensor &in, const cytnx_uint64 &idx = 0) {
-      // We don't check the dtype for DenseUniTensor, since it'll be more convinent to change
+    void put_block_(Tensor &in) {
+      // We don't check the dtype for DenseUniTensor, since it'll be more convenient to change
       // DenseUniTensor's dtype
 
       // cytnx_error_msg(in.dtype() != this->dtype(),
@@ -711,36 +784,36 @@ namespace cytnx {
       if (this->is_diag()) {
         cytnx_error_msg(
           in.shape() != this->_block.shape(),
-          "[ERROR][DenseUniTensor] put_block, the input tensor shape does not match.%s", "\n");
+          "[ERROR][DenseUniTensor][put_block] the input tensor shape does not match.%s", "\n");
         this->_block = in;
       } else {
         cytnx_error_msg(
           in.shape() != this->shape(),
-          "[ERROR][DenseUniTensor] put_block, the input tensor shape does not match.%s", "\n");
+          "[ERROR][DenseUniTensor][put_block] the input tensor shape does not match.%s", "\n");
         this->_block = in;
       }
     }
+    void put_block_(Tensor &in, const cytnx_uint64 &idx) {
+      cytnx_error_msg(idx != 0,
+                      "[ERROR][DenseUniTensor] Dense tensor has only one block, block number %llu "
+                      "invalid. Use put_block_(0).\n",
+                      (unsigned long long)idx);
+      put_block_(in);
+    }
 
-    void put_block(const Tensor &in, const std::vector<cytnx_int64> &qnum, const bool &force) {
+    void put_block(const Tensor &in, const std::vector<cytnx_int64> &qidx) {
       cytnx_error_msg(
-        true, "[ERROR][DenseUniTensor] try to put_block using qnum on a non-symmetry UniTensor%s",
+        true, "[ERROR][DenseUniTensor] try to put_block using qidx on a non-symmetry UniTensor%s",
         "\n");
     }
-    void put_block_(Tensor &in, const std::vector<cytnx_int64> &qnum, const bool &force) {
+    void put_block_(Tensor &in, const std::vector<cytnx_int64> &qidx) {
       cytnx_error_msg(
-        true, "[ERROR][DenseUniTensor] try to put_block using qnum on a non-symmetry UniTensor%s",
+        true, "[ERROR][DenseUniTensor] try to put_block using qidx on a non-symmetry UniTensor%s",
         "\n");
     }
-    // this will only work on non-symm tensor (DenseUniTensor)
-    boost::intrusive_ptr<UniTensor_base> get(const std::vector<Accessor> &accessors) {
-      boost::intrusive_ptr<UniTensor_base> out(new DenseUniTensor());
-      out->Init_by_Tensor(this->_block.get(accessors), false, 0);  // wrapping around.
-      return out;
-    }
-    // this will only work on non-symm tensor (DenseUniTensor)
-    void set(const std::vector<Accessor> &accessors, const Tensor &rhs) {
-      this->_block.set(accessors, rhs);
-    }
+    // these two methods only work on non-symm tensor (DenseUniTensor)
+    boost::intrusive_ptr<UniTensor_base> get(const std::vector<Accessor> &accessors);
+    void set(const std::vector<Accessor> &accessors, const Tensor &rhs);
 
     void reshape_(const std::vector<cytnx_int64> &new_shape, const cytnx_uint64 &rowrank = 0);
     boost::intrusive_ptr<UniTensor_base> reshape(const std::vector<cytnx_int64> &new_shape,
@@ -996,13 +1069,13 @@ namespace cytnx {
         true, "[ERROR][DenseUniTensor] elem_exists can only be used on UniTensor with Symmetry.%s",
         "\n");
     }
-    void tag() {
+    void tag_() {
       if (!this->is_tag()) {
         for (int i = 0; i < this->_rowrank; i++) {
-          this->_bonds[i].set_type(BD_KET);
+          this->_bonds[i] = this->_bonds[i].retype(BD_KET);
         }
         for (int i = this->_rowrank; i < this->_bonds.size(); i++) {
-          this->_bonds[i].set_type(BD_BRA);
+          this->_bonds[i] = this->_bonds[i].retype(BD_BRA);
         }
         this->_is_tag = true;
         this->_is_braket_form = this->_update_braket();
@@ -1020,7 +1093,7 @@ namespace cytnx {
     void truncate_(const cytnx_int64 &bond_idx, const cytnx_uint64 &dim);
     void truncate_(const std::string &label, const cytnx_uint64 &dim);
 
-    void from_(const boost::intrusive_ptr<UniTensor_base> &rhs, const bool &force);
+    void from_(const boost::intrusive_ptr<UniTensor_base> &rhs, bool force, cytnx_double tol = 0.);
 
     void group_basis_() {
       cytnx_warning_msg(true, "[WARNING] group basis will not have any effect on DensUniTensor.%s",
@@ -1028,7 +1101,7 @@ namespace cytnx {
     }
 
     void _save_dispatch(std::fstream &f) const;
-    void _load_dispatch(std::fstream &f);
+    void _load_dispatch(std::fstream &f, unsigned int version);
 
     const std::vector<cytnx_uint64> &get_qindices(const cytnx_uint64 &bidx) const {
       cytnx_error_msg(true, "[ERROR] get_qindices can only be unsed on UniTensor with Symmetry.%s",
@@ -1067,11 +1140,18 @@ namespace cytnx {
     //             2. total_qns are feeded with size len(symmetry)
     void _fx_get_total_fluxs(std::vector<cytnx_uint64> &loc, const std::vector<Symmetry> &syms,
                              std::vector<cytnx_int64> &total_qns) {
-      memset(&total_qns[0], 0, sizeof(cytnx_int64) * total_qns.size());
+      cytnx_error_msg(
+        loc.size() != this->_bonds.size(),
+        "[ERROR][BlockUniTensor] qnum location rank does not match the number of bonds.%s", "\n");
+      cytnx_error_msg(total_qns.size() != syms.size(),
+                      "[ERROR][BlockUniTensor] total_qns size does not match symmetry count.%s",
+                      "\n");
+      std::fill(total_qns.begin(), total_qns.end(), 0);
+      if (this->_bonds.empty()) return;
 
       for (cytnx_int32 i = 0; i < syms.size(); i++) {
         if (this->_bonds[0].type() == BD_BRA)
-          total_qns[i] = syms[0].reverse_rule(this->_bonds[0]._impl->_qnums[loc[0]][i]);
+          total_qns[i] = syms[i].reverse_rule(this->_bonds[0]._impl->_qnums[loc[0]][i]);
         else
           total_qns[i] = this->_bonds[0]._impl->_qnums[loc[0]][i];
 
@@ -1099,6 +1179,7 @@ namespace cytnx {
       if (outer) {
         tmp->_bonds = vec_clone(this->_bonds);
         tmp->_labels = this->_labels;
+        tmp->syms_cache = vec_clone(this->syms_cache);
         tmp->_is_braket_form = this->_is_braket_form;
         tmp->_rowrank = this->_rowrank;
         tmp->_name = this->_name;
@@ -1112,9 +1193,9 @@ namespace cytnx {
       }
     }
 
-    BlockUniTensor *clone_meta(const bool &inner, const bool &outer) const {
-      BlockUniTensor *tmp = new BlockUniTensor();
-      this->set_meta(tmp, inner, outer);
+    boost::intrusive_ptr<BlockUniTensor> clone_meta(const bool &inner, const bool &outer) const {
+      boost::intrusive_ptr<BlockUniTensor> tmp(new BlockUniTensor());
+      this->set_meta(tmp.get(), inner, outer);
       return tmp;
     };
 
@@ -1138,10 +1219,11 @@ namespace cytnx {
     void Init_by_Tensor(const Tensor &in_tensor, const bool &is_diag = false,
                         const cytnx_int64 &rowrank = -1, const std::string &name = "") {
       cytnx_error_msg(
-        true, "[ERROR][BlockUniTensor] cannot use Init_by_tensor() on a BlockUniTensor.%s", "\n");
+        true, "[ERROR][BlockUniTensor] Cannot use Init_by_tensor() on a BlockUniTensor.%s", "\n");
     }
 
     std::vector<cytnx_uint64> shape() const {
+      if (this->rank() == 0) return {};
       std::vector<cytnx_uint64> out(this->_bonds.size());
       for (cytnx_uint64 i = 0; i < out.size(); i++) {
         out[i] = this->_bonds[i].dim();
@@ -1177,42 +1259,41 @@ namespace cytnx {
     };
 
     boost::intrusive_ptr<UniTensor_base> clone() const {
-      BlockUniTensor *tmp = this->clone_meta(true, true);
+      boost::intrusive_ptr<BlockUniTensor> tmp = this->clone_meta(true, true);
       tmp->_blocks = vec_clone(this->_blocks);
-      boost::intrusive_ptr<UniTensor_base> out(tmp);
-      return out;
+      return tmp;
     };
 
     unsigned int dtype() const {
-        //[21 Aug 2024] This is a copy from BlockUniTensor;
-  #ifdef UNI_DEBUG
+      //[21 Aug 2024] This is a copy from BlockUniTensor;
+#ifdef UNI_DEBUG
       cytnx_error_msg(this->_blocks.size() == 0, "[ERROR][internal] empty blocks for blockform.%s",
                       "\n");
-  #endif
+#endif
       return this->_blocks.size() < 1 ? Type.Void : this->_blocks[0].dtype();
     };
     int device() const {
-        //[21 Aug 2024] This is a copy from BlockUniTensor;
-  #ifdef UNI_DEBUG
+      //[21 Aug 2024] This is a copy from BlockUniTensor;
+#ifdef UNI_DEBUG
       cytnx_error_msg(this->_blocks.size() == 0, "[ERROR][internal] empty blocks for blockform.%s",
                       "\n");
-  #endif
+#endif
       return this->_blocks.size() < 1 ? -404 : this->_blocks[0].device();
     };
     std::string dtype_str() const {
-        //[21 Aug 2024] This is a copy from BlockUniTensor;
-  #ifdef UNI_DEBUG
+      //[21 Aug 2024] This is a copy from BlockUniTensor;
+#ifdef UNI_DEBUG
       cytnx_error_msg(this->_blocks.size() == 0, "[ERROR][internal] empty blocks for blockform.%s",
                       "\n");
-  #endif
+#endif
       return this->_blocks.size() < 1 ? "Void, no valid blocks" : this->_blocks[0].dtype_str();
     };
     std::string device_str() const {
-        //[21 Aug 2024] This is a copy from BlockUniTensor;
-  #ifdef UNI_DEBUG
+      //[21 Aug 2024] This is a copy from BlockUniTensor;
+#ifdef UNI_DEBUG
       cytnx_error_msg(this->_blocks.size() == 0, "[ERROR][internal] empty blocks for blockform.%s",
                       "\n");
-  #endif
+#endif
       return this->_blocks.size() < 1 ? "None, no valid blocks" : this->_blocks[0].device_str();
     };
 
@@ -1223,15 +1304,24 @@ namespace cytnx {
     };
 
     // this one for Block will return the indicies!!
-    Tensor get_block(const std::vector<cytnx_int64> &indices, const bool &force_return) const {
-      cytnx_error_msg(indices.size() != this->rank(),
-                      "[ERROR][get_block][BlockUniTensor] len(indices) must be the same as the "
+    Tensor get_block(const std::vector<cytnx_int64> &qidx, const bool &force_return) const {
+      if (this->rank() == 0) {
+        cytnx_error_msg(!qidx.empty(),
+                        "[ERROR][get_block][BlockUniTensor] rank-0 scalar block expects no "
+                        "qidx entries.%s",
+                        "\n");
+        cytnx_error_msg(this->_blocks.empty(), "[ERROR][BlockUniTensor] index out of range%s",
+                        "\n");
+        return this->_blocks[0].clone();
+      }
+      cytnx_error_msg(qidx.size() != this->rank(),
+                      "[ERROR][get_block][BlockUniTensor] len(qidx) must be the same as the "
                       "Tensor rank (number of legs).%s",
                       "\n");
 
-      std::vector<cytnx_uint64> inds(indices.begin(), indices.end());
+      std::vector<cytnx_uint64> inds(qidx.begin(), qidx.end());
 
-      // find if the indices specify exists!
+      // find the block whose qidx matches
       cytnx_int64 b = -1;
       for (cytnx_uint64 i = 0; i < this->_inner_to_outer_idx.size(); i++) {
         if (inds == this->_inner_to_outer_idx[i]) {
@@ -1269,16 +1359,24 @@ namespace cytnx {
       return this->_blocks[idx];
     };
 
-    const Tensor &get_block_(const std::vector<cytnx_int64> &indices,
-                             const bool &force_return) const {
-      cytnx_error_msg(indices.size() != this->rank(),
-                      "[ERROR][get_block][BlockUniTensor] len(indices) must be the same as the "
+    const Tensor &get_block_(const std::vector<cytnx_int64> &qidx, const bool &force_return) const {
+      if (this->rank() == 0) {
+        cytnx_error_msg(!qidx.empty(),
+                        "[ERROR][get_block][BlockUniTensor] rank-0 scalar block expects no "
+                        "qidx entries.%s",
+                        "\n");
+        cytnx_error_msg(this->_blocks.empty(), "[ERROR][BlockUniTensor] index out of range%s",
+                        "\n");
+        return this->_blocks[0];
+      }
+      cytnx_error_msg(qidx.size() != this->rank(),
+                      "[ERROR][get_block][BlockUniTensor] len(qidx) must be the same as the "
                       "Tensor rank (number of legs).%s",
                       "\n");
 
-      std::vector<cytnx_uint64> inds(indices.begin(), indices.end());
+      std::vector<cytnx_uint64> inds(qidx.begin(), qidx.end());
 
-      // find if the indices specify exists!
+      // find the block whose qidx matches
       cytnx_int64 b = -1;
       for (cytnx_uint64 i = 0; i < this->_inner_to_outer_idx.size(); i++) {
         if (inds == this->_inner_to_outer_idx[i]) {
@@ -1304,15 +1402,24 @@ namespace cytnx {
       }
     }
 
-    Tensor &get_block_(const std::vector<cytnx_int64> &indices, const bool &force_return) {
-      cytnx_error_msg(indices.size() != this->rank(),
-                      "[ERROR][get_block][BlockUniTensor] len(indices) must be the same as the "
+    Tensor &get_block_(const std::vector<cytnx_int64> &qidx, const bool &force_return) {
+      if (this->rank() == 0) {
+        cytnx_error_msg(!qidx.empty(),
+                        "[ERROR][get_block][BlockUniTensor] rank-0 scalar block expects no "
+                        "qidx entries.%s",
+                        "\n");
+        cytnx_error_msg(this->_blocks.empty(), "[ERROR][BlockUniTensor] index out of range%s",
+                        "\n");
+        return this->_blocks[0];
+      }
+      cytnx_error_msg(qidx.size() != this->rank(),
+                      "[ERROR][get_block][BlockUniTensor] len(qidx) must be the same as the "
                       "Tensor rank (number of legs).%s",
                       "\n");
 
-      std::vector<cytnx_uint64> inds(indices.begin(), indices.end());
+      std::vector<cytnx_uint64> inds(qidx.begin(), qidx.end());
 
-      // find if the indices specify exists!
+      // find the block whose qidx matches
       cytnx_int64 b = -1;
       for (cytnx_uint64 i = 0; i < this->_inner_to_outer_idx.size(); i++) {
         if (inds == this->_inner_to_outer_idx[i]) {
@@ -1366,11 +1473,10 @@ namespace cytnx {
     }
 
     boost::intrusive_ptr<UniTensor_base> set_rowrank(const cytnx_uint64 &new_rowrank) const {
-      BlockUniTensor *tmp = this->clone_meta(true, true);
+      boost::intrusive_ptr<BlockUniTensor> tmp = this->clone_meta(true, true);
       tmp->_blocks = this->_blocks;
       tmp->set_rowrank_(new_rowrank);
-      boost::intrusive_ptr<UniTensor_base> out(tmp);
-      return out;
+      return tmp;
     }
 
     boost::intrusive_ptr<UniTensor_base> permute(const std::vector<cytnx_int64> &mapper,
@@ -1381,8 +1487,26 @@ namespace cytnx {
     void permute_(const std::vector<cytnx_int64> &mapper, const cytnx_int64 &rowrank = -1);
     void permute_(const std::vector<std::string> &mapper, const cytnx_int64 &rowrank = -1);
 
+    void twist_(const cytnx_int64 &idx) override {
+      // do nothing for bosonic UniTensor
+      return;
+    }
+    void fermion_twists_() override {
+      // do nothing for bosonic UniTensor
+      return;
+    }
+    void twist_(const std::string &label) override {
+      // do nothing for bosonic UniTensor
+      return;
+    }
+
     boost::intrusive_ptr<UniTensor_base> contiguous_() {
-      for (unsigned int b = 0; b < this->_blocks.size(); b++) this->_blocks[b].contiguous_();
+      // Rebind each block to the non-mutating Tensor::contiguous() result instead of calling
+      // contiguous_() in place, so a block Tensor shared with another UniTensor (e.g. via
+      // relabel()) is not corrupted (#724). Tensor::contiguous() is cheap when the block is
+      // already contiguous (no data copy; same impl returned).
+      for (unsigned int b = 0; b < this->_blocks.size(); b++)
+        this->_blocks[b] = this->_blocks[b].contiguous();
       return boost::intrusive_ptr<UniTensor_base>(this);
     }
     boost::intrusive_ptr<UniTensor_base> contiguous();
@@ -1420,29 +1544,31 @@ namespace cytnx {
     std::vector<Symmetry> syms() const;
 
     void reshape_(const std::vector<cytnx_int64> &new_shape, const cytnx_uint64 &rowrank = 0) {
-      cytnx_error_msg(true, "[ERROR] cannot reshape a UniTensor with symmetry.%s", "\n");
+      cytnx_error_msg(true, "[ERROR] Cannot reshape a UniTensor with symmetry.%s", "\n");
     }
     boost::intrusive_ptr<UniTensor_base> reshape(const std::vector<cytnx_int64> &new_shape,
                                                  const cytnx_uint64 &rowrank = 0) {
-      cytnx_error_msg(true, "[ERROR] cannot reshape a UniTensor with symmetry.%s", "\n");
+      cytnx_error_msg(true, "[ERROR] Cannot reshape a UniTensor with symmetry.%s", "\n");
       return nullptr;
     }
 
+    boost::intrusive_ptr<UniTensor_base> to_dense();
+    void to_dense_();
+
     boost::intrusive_ptr<UniTensor_base> astype(const unsigned int &dtype) const {
-      BlockUniTensor *tmp = this->clone_meta(true, true);
+      boost::intrusive_ptr<BlockUniTensor> tmp = this->clone_meta(true, true);
       tmp->_blocks.resize(this->_blocks.size());
       for (cytnx_int64 blk = 0; blk < this->_blocks.size(); blk++) {
         tmp->_blocks[blk] = this->_blocks[blk].astype(dtype);
       }
-      boost::intrusive_ptr<UniTensor_base> out(tmp);
-      return out;
+      return tmp;
     };
 
     // this will only work on non-symm tensor (DenseUniTensor)
     boost::intrusive_ptr<UniTensor_base> get(const std::vector<Accessor> &accessors) {
       cytnx_error_msg(
         true,
-        "[ERROR][BlockUniTensor][get] cannot use get on a UniTensor with "
+        "[ERROR][BlockUniTensor][get] Cannot use get on a UniTensor with "
         "Symmetry.\n suggestion: try get_block/get_block_/get_blocks/get_blocks_ first.%s",
         "\n");
       return nullptr;
@@ -1452,17 +1578,17 @@ namespace cytnx {
     void set(const std::vector<Accessor> &accessors, const Tensor &rhs) {
       cytnx_error_msg(
         true,
-        "[ERROR][BlockUniTensor][get] cannot use get on a UniTensor with "
+        "[ERROR][BlockUniTensor][get] Cannot use get on a UniTensor with "
         "Symmetry.\n suggestion: try get_block/get_block_/get_blocks/get_blocks_ first.%s",
         "\n");
     }
 
     void put_block(const Tensor &in, const cytnx_uint64 &idx = 0) {
       cytnx_error_msg(in.dtype() != this->dtype(),
-                      "[ERROR][DenseUniTensor][put_block] The input tensor dtype does not match.%s",
+                      "[ERROR][BlockUniTensor][put_block] The input tensor dtype does not match.%s",
                       "\n");
       cytnx_error_msg(in.device() != this->device(),
-                      "[ERROR][DenseUniTensor][put_block] The input tensor device does not "
+                      "[ERROR][BlockUniTensor][put_block] The input tensor device does not "
                       "match.%s",
                       "\n");
       // We shouldn't check the contiguous
@@ -1478,10 +1604,10 @@ namespace cytnx {
     }
     void put_block_(Tensor &in, const cytnx_uint64 &idx = 0) {
       cytnx_error_msg(in.dtype() != this->dtype(),
-                      "[ERROR][DenseUniTensor][put_block] The input tensor dtype does not match.%s",
+                      "[ERROR][BlockUniTensor][put_block] The input tensor dtype does not match.%s",
                       "\n");
       cytnx_error_msg(in.device() != this->device(),
-                      "[ERROR][DenseUniTensor][put_block] The input tensor device does not "
+                      "[ERROR][BlockUniTensor][put_block] The input tensor device does not "
                       "match.%s",
                       "\n");
       // We shouldn't check the contiguous
@@ -1495,24 +1621,24 @@ namespace cytnx {
 
       this->_blocks[idx] = in;
     }
-    void put_block(const Tensor &in, const std::vector<cytnx_int64> &indices, const bool &check) {
+    void put_block(const Tensor &in, const std::vector<cytnx_int64> &qidx) {
       cytnx_error_msg(in.dtype() != this->dtype(),
-                      "[ERROR][DenseUniTensor][put_block] The input tensor dtype does not match.%s",
+                      "[ERROR][BlockUniTensor][put_block] The input tensor dtype does not match.%s",
                       "\n");
       cytnx_error_msg(in.device() != this->device(),
-                      "[ERROR][DenseUniTensor][put_block] The input tensor device does not "
+                      "[ERROR][BlockUniTensor][put_block] The input tensor device does not "
                       "match.%s",
                       "\n");
       // We shouldn't check the contiguous
       // cytnx_error_msg(!in.contiguous());
-      cytnx_error_msg(indices.size() != this->rank(),
-                      "[ERROR][put_block][BlockUniTensor] len(indices) must be the same as the "
+      cytnx_error_msg(qidx.size() != this->rank(),
+                      "[ERROR][put_block][BlockUniTensor] len(qidx) must be the same as the "
                       "Tensor rank (number of legs).%s",
                       "\n");
 
-      std::vector<cytnx_uint64> inds(indices.begin(), indices.end());
+      std::vector<cytnx_uint64> inds(qidx.begin(), qidx.end());
 
-      // find if the indices specify exists!
+      // find the block whose qidx matches
       cytnx_int64 b = -1;
       for (cytnx_uint64 i = 0; i < this->_inner_to_outer_idx.size(); i++) {
         if (inds == this->_inner_to_outer_idx[i]) {
@@ -1522,13 +1648,8 @@ namespace cytnx {
       }
 
       if (b < 0) {
-        if (check) {
-          cytnx_error_msg(true,
-                          "[ERROR][put_block][BlockUniTensor] no avaliable block exists, "
-                          "check=true, so error throws. \n    If you want without error when block "
-                          "is not avaliable, set check=false.%s",
-                          "\n");
-        }
+        cytnx_error_msg(true, "[ERROR][put_block][BlockUniTensor] no avaliable block exists.%s",
+                        "\n");
       } else {
         cytnx_error_msg(
           in.shape() != this->_blocks[b].shape(),
@@ -1539,24 +1660,24 @@ namespace cytnx {
         this->_blocks[b] = in.clone();
       }
     }
-    void put_block_(Tensor &in, const std::vector<cytnx_int64> &indices, const bool &check) {
+    void put_block_(Tensor &in, const std::vector<cytnx_int64> &qidx) {
       cytnx_error_msg(in.dtype() != this->dtype(),
-                      "[ERROR][DenseUniTensor][put_block] The input tensor dtype does not match.%s",
+                      "[ERROR][BlockUniTensor][put_block] The input tensor dtype does not match.%s",
                       "\n");
       cytnx_error_msg(in.device() != this->device(),
-                      "[ERROR][DenseUniTensor][put_block] The input tensor device does not "
+                      "[ERROR][BlockUniTensor][put_block] The input tensor device does not "
                       "match.%s",
                       "\n");
       // We shouldn't check the contiguous
       // cytnx_error_msg(!in.contiguous());
-      cytnx_error_msg(indices.size() != this->rank(),
-                      "[ERROR][put_block][BlockUniTensor] len(indices) must be the same as the "
+      cytnx_error_msg(qidx.size() != this->rank(),
+                      "[ERROR][put_block][BlockUniTensor] len(qidx) must be the same as the "
                       "Tensor rank (number of legs).%s",
                       "\n");
 
-      std::vector<cytnx_uint64> inds(indices.begin(), indices.end());
+      std::vector<cytnx_uint64> inds(qidx.begin(), qidx.end());
 
-      // find if the indices specify exists!
+      // find the block whose qidx matches
       cytnx_int64 b = -1;
       for (cytnx_uint64 i = 0; i < this->_inner_to_outer_idx.size(); i++) {
         if (inds == this->_inner_to_outer_idx[i]) {
@@ -1566,13 +1687,8 @@ namespace cytnx {
       }
 
       if (b < 0) {
-        if (check) {
-          cytnx_error_msg(true,
-                          "[ERROR][put_block][BlockUniTensor] no avaliable block exists, "
-                          "check=true, so error throws. \n    If you want without error when block "
-                          "is not avaliable, set check=false.%s",
-                          "\n");
-        }
+        cytnx_error_msg(true, "[ERROR][put_block][BlockUniTensor] no avaliable block exists.%s",
+                        "\n");
       } else {
         cytnx_error_msg(
           in.shape() != this->_blocks[b].shape(),
@@ -1583,7 +1699,7 @@ namespace cytnx {
       }
     }
 
-    void tag() {
+    void tag_() {
       // no-use!
     }
 
@@ -1629,21 +1745,11 @@ namespace cytnx {
     boost::intrusive_ptr<UniTensor_base> Trace(const std::string &a, const std::string &b) {
       boost::intrusive_ptr<UniTensor_base> out = this->clone();
       out->Trace_(a, b);
-      if (out->rank() == 0) {
-        DenseUniTensor *tmp = new DenseUniTensor();
-        tmp->_block = ((BlockUniTensor *)out.get())->_blocks[0];
-        out = boost::intrusive_ptr<UniTensor_base>(tmp);
-      }
       return out;
     }
     boost::intrusive_ptr<UniTensor_base> Trace(const cytnx_int64 &a, const cytnx_int64 &b) {
       boost::intrusive_ptr<UniTensor_base> out = this->clone();
       out->Trace_(a, b);
-      if (out->rank() == 0) {
-        DenseUniTensor *tmp = new DenseUniTensor();
-        tmp->_block = ((BlockUniTensor *)out.get())->_blocks[0];
-        out = boost::intrusive_ptr<UniTensor_base>(tmp);
-      }
       return out;
     }
 
@@ -1688,7 +1794,7 @@ namespace cytnx {
     cytnx_int16 &at_for_sparse(const std::vector<cytnx_uint64> &locator, const cytnx_int16 &aux);
 
     void _save_dispatch(std::fstream &f) const;
-    void _load_dispatch(std::fstream &f);
+    void _load_dispatch(std::fstream &f, unsigned int version);
 
     // this will remove the [q_index]-th qnum at [bond_idx]-th Bond!
     void truncate_(const std::string &label, const cytnx_uint64 &q_index);
@@ -1698,9 +1804,9 @@ namespace cytnx {
     void Add_(const Scalar &rhs) {
       cytnx_error_msg(
         true,
-        "[ERROR] cannot perform elementwise arithmetic '+' between Scalar and BlockUniTensor.\n %s "
+        "[ERROR] Cannot perform elementwise arithmetic '+' between Scalar and BlockUniTensor.\n %s "
         "\n",
-        "This operation would destroy the block structure. [Suggest] Avoid or use get/set_block(s) "
+        "This operation would destroy the block structure. [Suggest] Avoid or use get/put_block(s) "
         "to do operation on blocks.");
     }
 
@@ -1711,17 +1817,17 @@ namespace cytnx {
     void Sub_(const Scalar &rhs) {
       cytnx_error_msg(
         true,
-        "[ERROR] cannot perform elementwise arithmetic '-' between Scalar and BlockUniTensor.\n %s "
+        "[ERROR] Cannot perform elementwise arithmetic '-' between Scalar and BlockUniTensor.\n %s "
         "\n",
-        "This operation would destroy the block structure. [Suggest] Avoid or use get/set_block(s) "
+        "This operation would destroy the block structure. [Suggest] Avoid or use get/put_block(s) "
         "to do operation on blocks.");
     }
     void lSub_(const Scalar &lhs) {
       cytnx_error_msg(
         true,
-        "[ERROR] cannot perform elementwise arithmetic '-' between Scalar and BlockUniTensor.\n %s "
+        "[ERROR] Cannot perform elementwise arithmetic '-' between Scalar and BlockUniTensor.\n %s "
         "\n",
-        "This operation would destroy the block structure. [Suggest] Avoid or use get/set_block(s) "
+        "This operation would destroy the block structure. [Suggest] Avoid or use get/put_block(s) "
         "to do operation on blocks.");
     }
 
@@ -1730,13 +1836,12 @@ namespace cytnx {
     void lDiv_(const Scalar &lhs) {
       cytnx_error_msg(
         true,
-        "[ERROR] cannot perform elementwise arithmetic '/' between Scalar and BlockUniTensor.\n %s "
+        "[ERROR] Cannot perform elementwise arithmetic '/' between Scalar and BlockUniTensor.\n %s "
         "\n",
         "This operation would cause division by zero on non-block elements. [Suggest] Avoid or use "
-        "get/set_block(s) to do operation on blocks.");
+        "get/put_block(s) to do operation on blocks.");
     }
-    void from_(const boost::intrusive_ptr<UniTensor_base> &rhs, const bool &force,
-               const cytnx_double &tol);
+    void from_(const boost::intrusive_ptr<UniTensor_base> &rhs, bool force, cytnx_double tol = 0.);
 
     void group_basis_();
 
@@ -1776,9 +1881,6 @@ namespace cytnx {
       _inner_to_outer_idx;  // stores the qindices for each block
     std::vector<Tensor> _blocks;
     Tensor NullRefTensor;  // this returns when accessed block does not exists!
-    // additional informaiton for fermions:
-    std::vector<cytnx_bool>
-      _signflip;  // if true, the sign of the corresponding block needs to be flipped
 
     // given an index list [loc], get qnums from this->_bonds[loc] and return the combined qnums
     // calculated from Symm object! this assume 1. symmetry are the same for each bond!
@@ -1786,11 +1888,19 @@ namespace cytnx {
     void _fx_get_total_fluxs(std::vector<cytnx_uint64> &loc, const std::vector<Symmetry> &syms,
                              std::vector<cytnx_int64> &total_qns) {
       //[21 Aug 2024] This is a copy from BlockUniTensor;
-      memset(&total_qns[0], 0, sizeof(cytnx_int64) * total_qns.size());
+      cytnx_error_msg(
+        loc.size() != this->_bonds.size(),
+        "[ERROR][BlockFermionicUniTensor] qnum location rank does not match the number of bonds.%s",
+        "\n");
+      cytnx_error_msg(
+        total_qns.size() != syms.size(),
+        "[ERROR][BlockFermionicUniTensor] total_qns size does not match symmetry count.%s", "\n");
+      std::fill(total_qns.begin(), total_qns.end(), 0);
+      if (this->_bonds.empty()) return;
 
       for (cytnx_int32 i = 0; i < syms.size(); i++) {
         if (this->_bonds[0].type() == BD_BRA)
-          total_qns[i] = syms[0].reverse_rule(this->_bonds[0]._impl->_qnums[loc[0]][i]);
+          total_qns[i] = syms[i].reverse_rule(this->_bonds[0]._impl->_qnums[loc[0]][i]);
         else
           total_qns[i] = this->_bonds[0]._impl->_qnums[loc[0]][i];
 
@@ -1819,6 +1929,7 @@ namespace cytnx {
       if (outer) {
         tmp->_bonds = vec_clone(this->_bonds);
         tmp->_labels = this->_labels;
+        tmp->syms_cache = vec_clone(this->syms_cache);
         tmp->_is_braket_form = this->_is_braket_form;
         tmp->_rowrank = this->_rowrank;
         tmp->_name = this->_name;
@@ -1834,10 +1945,11 @@ namespace cytnx {
       }
     }
 
-    BlockFermionicUniTensor *clone_meta(const bool &inner, const bool &outer) const {
+    boost::intrusive_ptr<BlockFermionicUniTensor> clone_meta(const bool &inner,
+                                                             const bool &outer) const {
       //[21 Aug 2024] This is a copy from BlockUniTensor;
-      BlockFermionicUniTensor *tmp = new BlockFermionicUniTensor();
-      this->set_meta(tmp, inner, outer);
+      boost::intrusive_ptr<BlockFermionicUniTensor> tmp(new BlockFermionicUniTensor());
+      this->set_meta(tmp.get(), inner, outer);
       return tmp;
     };
 
@@ -1856,13 +1968,14 @@ namespace cytnx {
     void Init_by_Tensor(const Tensor &in_tensor, const bool &is_diag = false,
                         const cytnx_int64 &rowrank = -1, const std::string &name = "") {
       cytnx_error_msg(true,
-                      "[ERROR][BlockFermionicUniTensor] cannot use Init_by_tensor() on a "
+                      "[ERROR][BlockFermionicUniTensor] Cannot use Init_by_tensor() on a "
                       "BlockFermionicUniTensor.%s",
                       "\n");
     }
 
     std::vector<cytnx_uint64> shape() const {
       //[21 Aug 2024] This is a copy from BlockUniTensor;
+      if (this->rank() == 0) return {};
       std::vector<cytnx_uint64> out(this->_bonds.size());
       for (cytnx_uint64 i = 0; i < out.size(); i++) {
         out[i] = this->_bonds[i].dim();
@@ -1890,7 +2003,17 @@ namespace cytnx {
     };
 
     std::vector<bool> signflip() const override { return this->_signflip; };
-    std::vector<bool> &signflip_() override { return this->_signflip; };
+
+    /// Reset the sign-flip bookkeeping to all-false, sized to the current number of blocks.
+    /// The decomposition internals (Svd*/Gesvd*/Rsvd/Qr/Eig*/Exp*) call this right after
+    /// (re)building _blocks, so the _signflip/_blocks lockstep (#841) holds by construction.
+    void reset_signflip_() { this->_signflip.assign(this->_blocks.size(), false); }
+
+    /// Erase the sign-flip entries at [positions] during truncation, using the same index
+    /// list that erased the corresponding _blocks. Throws if _signflip and _blocks disagree
+    /// in size afterwards (i.e. the blocks were not erased first), so a desynchronizing
+    /// caller fails loudly instead of corrupting the #841 lockstep silently.
+    void erase_signflip_(const std::vector<cytnx_uint64> &positions);
 
     void to_(const int &device) {
       //[21 Aug 2024] This is a copy from BlockUniTensor;
@@ -1913,42 +2036,41 @@ namespace cytnx {
     boost::intrusive_ptr<UniTensor_base> clone() const {
       //[21 Aug 2024] This is a copy from BlockUniTensor; changed to BlockFermionicUniTensor as
       // output
-      BlockFermionicUniTensor *tmp = this->clone_meta(true, true);
+      boost::intrusive_ptr<BlockFermionicUniTensor> tmp = this->clone_meta(true, true);
       tmp->_blocks = vec_clone(this->_blocks);
-      boost::intrusive_ptr<UniTensor_base> out(tmp);
-      return out;
+      return tmp;
     };
 
     unsigned int dtype() const {
-        //[21 Aug 2024] This is a copy from BlockUniTensor;
-  #ifdef UNI_DEBUG
+      //[21 Aug 2024] This is a copy from BlockUniTensor;
+#ifdef UNI_DEBUG
       cytnx_error_msg(this->_blocks.size() == 0, "[ERROR][internal] empty blocks for blockform.%s",
                       "\n");
-  #endif
+#endif
       return this->_blocks.size() < 1 ? Type.Void : this->_blocks[0].dtype();
     };
     int device() const {
-        //[21 Aug 2024] This is a copy from BlockUniTensor;
-  #ifdef UNI_DEBUG
+      //[21 Aug 2024] This is a copy from BlockUniTensor;
+#ifdef UNI_DEBUG
       cytnx_error_msg(this->_blocks.size() == 0, "[ERROR][internal] empty blocks for blockform.%s",
                       "\n");
-  #endif
+#endif
       return this->_blocks.size() < 1 ? -404 : this->_blocks[0].device();
     };
     std::string dtype_str() const {
-        //[21 Aug 2024] This is a copy from BlockUniTensor;
-  #ifdef UNI_DEBUG
+      //[21 Aug 2024] This is a copy from BlockUniTensor;
+#ifdef UNI_DEBUG
       cytnx_error_msg(this->_blocks.size() == 0, "[ERROR][internal] empty blocks for blockform.%s",
                       "\n");
-  #endif
+#endif
       return this->_blocks.size() < 1 ? "Void, no valid blocks" : this->_blocks[0].dtype_str();
     };
     std::string device_str() const {
-        //[21 Aug 2024] This is a copy from BlockUniTensor;
-  #ifdef UNI_DEBUG
+      //[21 Aug 2024] This is a copy from BlockUniTensor;
+#ifdef UNI_DEBUG
       cytnx_error_msg(this->_blocks.size() == 0, "[ERROR][internal] empty blocks for blockform.%s",
                       "\n");
-  #endif
+#endif
       return this->_blocks.size() < 1 ? "None, no valid blocks" : this->_blocks[0].device_str();
     };
 
@@ -1960,17 +2082,26 @@ namespace cytnx {
     };
 
     // this one for Block will return the indicies!!
-    Tensor get_block(const std::vector<cytnx_int64> &indices, const bool &force_return) const {
+    Tensor get_block(const std::vector<cytnx_int64> &qidx, const bool &force_return) const {
       //[21 Aug 2024] This is a copy from BlockUniTensor;
+      if (this->rank() == 0) {
+        cytnx_error_msg(!qidx.empty(),
+                        "[ERROR][get_block][BlockFermionicUniTensor] rank-0 scalar block expects "
+                        "no qidx entries.%s",
+                        "\n");
+        cytnx_error_msg(this->_blocks.empty(),
+                        "[ERROR][BlockFermionicUniTensor] index out of range%s", "\n");
+        return this->_blocks[0].clone();
+      }
       cytnx_error_msg(
-        indices.size() != this->rank(),
-        "[ERROR][get_block][BlockFermionicUniTensor] len(indices) must be the same as the "
+        qidx.size() != this->rank(),
+        "[ERROR][get_block][BlockFermionicUniTensor] len(qidx) must be the same as the "
         "Tensor rank (number of legs).%s",
         "\n");
 
-      std::vector<cytnx_uint64> inds(indices.begin(), indices.end());
+      std::vector<cytnx_uint64> inds(qidx.begin(), qidx.end());
 
-      // find if the indices specify exists!
+      // find the block whose qidx matches
       cytnx_int64 b = -1;
       for (cytnx_uint64 i = 0; i < this->_inner_to_outer_idx.size(); i++) {
         if (inds == this->_inner_to_outer_idx[i]) {
@@ -2010,18 +2141,26 @@ namespace cytnx {
       return this->_blocks[idx];
     };
 
-    const Tensor &get_block_(const std::vector<cytnx_int64> &indices,
-                             const bool &force_return) const {
+    const Tensor &get_block_(const std::vector<cytnx_int64> &qidx, const bool &force_return) const {
       //[21 Aug 2024] This is a copy from BlockUniTensor;
+      if (this->rank() == 0) {
+        cytnx_error_msg(!qidx.empty(),
+                        "[ERROR][get_block][BlockFermionicUniTensor] rank-0 scalar block expects "
+                        "no qidx entries.%s",
+                        "\n");
+        cytnx_error_msg(this->_blocks.empty(),
+                        "[ERROR][BlockFermionicUniTensor] index out of range%s", "\n");
+        return this->_blocks[0];
+      }
       cytnx_error_msg(
-        indices.size() != this->rank(),
-        "[ERROR][get_block][BlockFermionicUniTensor] len(indices) must be the same as the "
+        qidx.size() != this->rank(),
+        "[ERROR][get_block][BlockFermionicUniTensor] len(qidx) must be the same as the "
         "Tensor rank (number of legs).%s",
         "\n");
 
-      std::vector<cytnx_uint64> inds(indices.begin(), indices.end());
+      std::vector<cytnx_uint64> inds(qidx.begin(), qidx.end());
 
-      // find if the indices specify exists!
+      // find the block whose qidx matches
       cytnx_int64 b = -1;
       for (cytnx_uint64 i = 0; i < this->_inner_to_outer_idx.size(); i++) {
         if (inds == this->_inner_to_outer_idx[i]) {
@@ -2047,17 +2186,26 @@ namespace cytnx {
       }
     }
 
-    Tensor &get_block_(const std::vector<cytnx_int64> &indices, const bool &force_return) {
+    Tensor &get_block_(const std::vector<cytnx_int64> &qidx, const bool &force_return) {
       //[21 Aug 2024] This is a copy from BlockUniTensor;
+      if (this->rank() == 0) {
+        cytnx_error_msg(!qidx.empty(),
+                        "[ERROR][get_block][BlockFermionicUniTensor] rank-0 scalar block expects "
+                        "no qidx entries.%s",
+                        "\n");
+        cytnx_error_msg(this->_blocks.empty(),
+                        "[ERROR][BlockFermionicUniTensor] index out of range%s", "\n");
+        return this->_blocks[0];
+      }
       cytnx_error_msg(
-        indices.size() != this->rank(),
-        "[ERROR][get_block][BlockFermionicUniTensor] len(indices) must be the same as the "
+        qidx.size() != this->rank(),
+        "[ERROR][get_block][BlockFermionicUniTensor] len(qidx) must be the same as the "
         "Tensor rank (number of legs).%s",
         "\n");
 
-      std::vector<cytnx_uint64> inds(indices.begin(), indices.end());
+      std::vector<cytnx_uint64> inds(qidx.begin(), qidx.end());
 
-      // find if the indices specify exists!
+      // find the block whose qidx matches
       cytnx_int64 b = -1;
       for (cytnx_uint64 i = 0; i < this->_inner_to_outer_idx.size(); i++) {
         if (inds == this->_inner_to_outer_idx[i]) {
@@ -2124,11 +2272,10 @@ namespace cytnx {
     boost::intrusive_ptr<UniTensor_base> set_rowrank(const cytnx_uint64 &new_rowrank) const {
       //[21 Aug 2024] This is a copy from BlockUniTensor; output type changed to
       // BlockFermionicUniTensor
-      BlockFermionicUniTensor *tmp = this->clone_meta(true, true);
+      boost::intrusive_ptr<BlockFermionicUniTensor> tmp = this->clone_meta(true, true);
       tmp->_blocks = this->_blocks;
       tmp->set_rowrank_(new_rowrank);
-      boost::intrusive_ptr<UniTensor_base> out(tmp);
-      return out;
+      return tmp;
     }
 
     boost::intrusive_ptr<UniTensor_base> permute(const std::vector<cytnx_int64> &mapper,
@@ -2136,17 +2283,21 @@ namespace cytnx {
     boost::intrusive_ptr<UniTensor_base> permute(const std::vector<std::string> &mapper,
                                                  const cytnx_int64 &rowrank = -1);
 
-    void permute_(const std::vector<cytnx_int64> &mapper, const cytnx_int64 &rowrank = -1);
-    void permute_(const std::vector<std::string> &mapper, const cytnx_int64 &rowrank = -1);
+    void permute_(const std::vector<cytnx_int64> &mapper, const cytnx_int64 &rowrank = -1) override;
+    void permute_(const std::vector<std::string> &mapper, const cytnx_int64 &rowrank = -1) override;
 
-    boost::intrusive_ptr<UniTensor_base> permute_nosignflip(const std::vector<cytnx_int64> &mapper,
-                                                            const cytnx_int64 &rowrank = -1);
-    boost::intrusive_ptr<UniTensor_base> permute_nosignflip(const std::vector<std::string> &mapper,
-                                                            const cytnx_int64 &rowrank = -1);
+    boost::intrusive_ptr<UniTensor_base> permute_nosignflip(
+      const std::vector<cytnx_int64> &mapper, const cytnx_int64 &rowrank = -1) override;
+    boost::intrusive_ptr<UniTensor_base> permute_nosignflip(
+      const std::vector<std::string> &mapper, const cytnx_int64 &rowrank = -1) override;
     void permute_nosignflip_(const std::vector<cytnx_int64> &mapper,
-                             const cytnx_int64 &rowrank = -1);
+                             const cytnx_int64 &rowrank = -1) override;
     void permute_nosignflip_(const std::vector<std::string> &mapper,
-                             const cytnx_int64 &rowrank = -1);
+                             const cytnx_int64 &rowrank = -1) override;
+
+    void twist_(const cytnx_int64 &idx) override;
+    void twist_(const std::string &label) override;
+    void fermion_twists_() override;
 
     // Helper function; implements the sign flips when permuting indices
     std::vector<bool> _swapsigns_(const std::vector<cytnx_int64> &mapper) const;
@@ -2158,7 +2309,11 @@ namespace cytnx {
 
     boost::intrusive_ptr<UniTensor_base> contiguous_() {
       //[21 Aug 2024] This is a copy from BlockUniTensor;
-      for (unsigned int b = 0; b < this->_blocks.size(); b++) this->_blocks[b].contiguous_();
+      // Rebind each block to the non-mutating Tensor::contiguous() result instead of calling
+      // contiguous_() in place, so a block Tensor shared with another UniTensor (e.g. via
+      // relabel()) is not corrupted (#724).
+      for (unsigned int b = 0; b < this->_blocks.size(); b++)
+        this->_blocks[b] = this->_blocks[b].contiguous();
       return boost::intrusive_ptr<UniTensor_base>(this);
     }
     boost::intrusive_ptr<UniTensor_base> contiguous();
@@ -2189,30 +2344,32 @@ namespace cytnx {
     std::vector<Symmetry> syms() const;
 
     void reshape_(const std::vector<cytnx_int64> &new_shape, const cytnx_uint64 &rowrank = 0) {
-      cytnx_error_msg(true, "[ERROR] cannot reshape a UniTensor with symmetry.%s", "\n");
+      cytnx_error_msg(true, "[ERROR] Cannot reshape a UniTensor with symmetry.%s", "\n");
     }
     boost::intrusive_ptr<UniTensor_base> reshape(const std::vector<cytnx_int64> &new_shape,
                                                  const cytnx_uint64 &rowrank = 0) {
-      cytnx_error_msg(true, "[ERROR] cannot reshape a UniTensor with symmetry.%s", "\n");
+      cytnx_error_msg(true, "[ERROR] Cannot reshape a UniTensor with symmetry.%s", "\n");
       return nullptr;
     }
 
+    boost::intrusive_ptr<UniTensor_base> to_dense();
+    void to_dense_();
+
     boost::intrusive_ptr<UniTensor_base> astype(const unsigned int &dtype) const {
       //[21 Aug 2024] This is a copy from BlockUniTensor; the tensor type was adapted
-      BlockFermionicUniTensor *tmp = this->clone_meta(true, true);
+      boost::intrusive_ptr<BlockFermionicUniTensor> tmp = this->clone_meta(true, true);
       tmp->_blocks.resize(this->_blocks.size());
       for (cytnx_int64 blk = 0; blk < this->_blocks.size(); blk++) {
         tmp->_blocks[blk] = this->_blocks[blk].astype(dtype);
       }
-      boost::intrusive_ptr<UniTensor_base> out(tmp);
-      return out;
+      return tmp;
     };
 
     // this will only work on non-symm tensor (DenseUniTensor)
     boost::intrusive_ptr<UniTensor_base> get(const std::vector<Accessor> &accessors) {
       cytnx_error_msg(
         true,
-        "[ERROR][BlockFermionicUniTensor][get] cannot use get on a UniTensor with "
+        "[ERROR][BlockFermionicUniTensor][get] Cannot use get on a UniTensor with "
         "Symmetry.\n suggestion: try get_block/get_block_/get_blocks/get_blocks_ first.%s",
         "\n");
       return nullptr;
@@ -2223,20 +2380,22 @@ namespace cytnx {
       //[21 Aug 2024] This is a copy from BlockUniTensor;
       cytnx_error_msg(
         true,
-        "[ERROR][BlockFermionicUniTensor][get] cannot use get on a UniTensor with "
+        "[ERROR][BlockFermionicUniTensor][get] Cannot use get on a UniTensor with "
         "Symmetry.\n suggestion: try get_block/get_block_/get_blocks/get_blocks_ first.%s",
         "\n");
     }
 
     void put_block(const Tensor &in, const cytnx_uint64 &idx = 0) {
       //[21 Aug 2024] This is a copy from BlockUniTensor;
-      cytnx_error_msg(in.dtype() != this->dtype(),
-                      "[ERROR][DenseUniTensor][put_block] The input tensor dtype does not match.%s",
-                      "\n");
-      cytnx_error_msg(in.device() != this->device(),
-                      "[ERROR][DenseUniTensor][put_block] The input tensor device does not "
-                      "match.%s",
-                      "\n");
+      cytnx_error_msg(
+        in.dtype() != this->dtype(),
+        "[ERROR][BlockFermionicUniTensor][put_block] The input tensor dtype does not match.%s",
+        "\n");
+      cytnx_error_msg(
+        in.device() != this->device(),
+        "[ERROR][BlockFermionicUniTensor][put_block] The input tensor device does not "
+        "match.%s",
+        "\n");
       // We shouldn't check the contiguous
       // cytnx_error_msg(!in.contiguous());
       cytnx_error_msg(idx >= this->_blocks.size(),
@@ -2251,13 +2410,15 @@ namespace cytnx {
     }
     void put_block_(Tensor &in, const cytnx_uint64 &idx = 0) {
       //[21 Aug 2024] This is a copy from BlockUniTensor;
-      cytnx_error_msg(in.dtype() != this->dtype(),
-                      "[ERROR][DenseUniTensor][put_block] The input tensor dtype does not match.%s",
-                      "\n");
-      cytnx_error_msg(in.device() != this->device(),
-                      "[ERROR][DenseUniTensor][put_block] The input tensor device does not "
-                      "match.%s",
-                      "\n");
+      cytnx_error_msg(
+        in.dtype() != this->dtype(),
+        "[ERROR][BlockFermionicUniTensor][put_block] The input tensor dtype does not match.%s",
+        "\n");
+      cytnx_error_msg(
+        in.device() != this->device(),
+        "[ERROR][BlockFermionicUniTensor][put_block] The input tensor device does not "
+        "match.%s",
+        "\n");
       // We shouldn't check the contiguous
       // cytnx_error_msg(!in.contiguous());
       cytnx_error_msg(idx >= this->_blocks.size(),
@@ -2270,26 +2431,28 @@ namespace cytnx {
 
       this->_blocks[idx] = in;
     }
-    void put_block(const Tensor &in, const std::vector<cytnx_int64> &indices, const bool &check) {
+    void put_block(const Tensor &in, const std::vector<cytnx_int64> &qidx) {
       //[21 Aug 2024] This is a copy from BlockUniTensor;
-      cytnx_error_msg(in.dtype() != this->dtype(),
-                      "[ERROR][DenseUniTensor][put_block] The input tensor dtype does not match.%s",
-                      "\n");
-      cytnx_error_msg(in.device() != this->device(),
-                      "[ERROR][DenseUniTensor][put_block] The input tensor device does not "
-                      "match.%s",
-                      "\n");
+      cytnx_error_msg(
+        in.dtype() != this->dtype(),
+        "[ERROR][BlockFermionicUniTensor][put_block] The input tensor dtype does not match.%s",
+        "\n");
+      cytnx_error_msg(
+        in.device() != this->device(),
+        "[ERROR][BlockFermionicUniTensor][put_block] The input tensor device does not "
+        "match.%s",
+        "\n");
       // We shouldn't check the contiguous
       // cytnx_error_msg(!in.contiguous());
       cytnx_error_msg(
-        indices.size() != this->rank(),
-        "[ERROR][put_block][BlockFermionicUniTensor] len(indices) must be the same as the "
+        qidx.size() != this->rank(),
+        "[ERROR][put_block][BlockFermionicUniTensor] len(qidx) must be the same as the "
         "Tensor rank (number of legs).%s",
         "\n");
 
-      std::vector<cytnx_uint64> inds(indices.begin(), indices.end());
+      std::vector<cytnx_uint64> inds(qidx.begin(), qidx.end());
 
-      // find if the indices specify exists!
+      // find the block whose qidx matches
       cytnx_int64 b = -1;
       for (cytnx_uint64 i = 0; i < this->_inner_to_outer_idx.size(); i++) {
         if (inds == this->_inner_to_outer_idx[i]) {
@@ -2299,13 +2462,8 @@ namespace cytnx {
       }
 
       if (b < 0) {
-        if (check) {
-          cytnx_error_msg(true,
-                          "[ERROR][put_block][BlockFermionicUniTensor] no avaliable block exists, "
-                          "check=true, so error throws. \n    If you want without error when block "
-                          "is not avaliable, set check=false.%s",
-                          "\n");
-        }
+        cytnx_error_msg(
+          true, "[ERROR][put_block][BlockFermionicUniTensor] no avaliable block exists.%s", "\n");
       } else {
         cytnx_error_msg(
           in.shape() != this->_blocks[b].shape(),
@@ -2316,26 +2474,28 @@ namespace cytnx {
         this->_blocks[b] = in.clone();
       }
     }
-    void put_block_(Tensor &in, const std::vector<cytnx_int64> &indices, const bool &check) {
+    void put_block_(Tensor &in, const std::vector<cytnx_int64> &qidx) {
       //[21 Aug 2024] This is a copy from BlockUniTensor;
-      cytnx_error_msg(in.dtype() != this->dtype(),
-                      "[ERROR][DenseUniTensor][put_block] The input tensor dtype does not match.%s",
-                      "\n");
-      cytnx_error_msg(in.device() != this->device(),
-                      "[ERROR][DenseUniTensor][put_block] The input tensor device does not "
-                      "match.%s",
-                      "\n");
+      cytnx_error_msg(
+        in.dtype() != this->dtype(),
+        "[ERROR][BlockFermionicUniTensor][put_block] The input tensor dtype does not match.%s",
+        "\n");
+      cytnx_error_msg(
+        in.device() != this->device(),
+        "[ERROR][BlockFermionicUniTensor][put_block] The input tensor device does not "
+        "match.%s",
+        "\n");
       // We shouldn't check the contiguous
       // cytnx_error_msg(!in.contiguous());
       cytnx_error_msg(
-        indices.size() != this->rank(),
-        "[ERROR][put_block][BlockFermionicUniTensor] len(indices) must be the same as the "
+        qidx.size() != this->rank(),
+        "[ERROR][put_block][BlockFermionicUniTensor] len(qidx) must be the same as the "
         "Tensor rank (number of legs).%s",
         "\n");
 
-      std::vector<cytnx_uint64> inds(indices.begin(), indices.end());
+      std::vector<cytnx_uint64> inds(qidx.begin(), qidx.end());
 
-      // find if the indices specify exists!
+      // find the block whose qidx matches
       cytnx_int64 b = -1;
       for (cytnx_uint64 i = 0; i < this->_inner_to_outer_idx.size(); i++) {
         if (inds == this->_inner_to_outer_idx[i]) {
@@ -2345,13 +2505,8 @@ namespace cytnx {
       }
 
       if (b < 0) {
-        if (check) {
-          cytnx_error_msg(true,
-                          "[ERROR][put_block][BlockFermionicUniTensor] no avaliable block exists, "
-                          "check=true, so error throws. \n    If you want without error when block "
-                          "is not avaliable, set check=false.%s",
-                          "\n");
-        }
+        cytnx_error_msg(
+          true, "[ERROR][put_block][BlockFermionicUniTensor] no avaliable block exists.%s", "\n");
       } else {
         cytnx_error_msg(
           in.shape() != this->_blocks[b].shape(),
@@ -2362,7 +2517,7 @@ namespace cytnx {
       }
     }
 
-    void tag() {
+    void tag_() {
       // no-use!
     }
 
@@ -2417,22 +2572,12 @@ namespace cytnx {
       //[21 Aug 2024] This is a copy from BlockUniTensor; the tensor type was adapted
       boost::intrusive_ptr<UniTensor_base> out = this->clone();
       out->Trace_(a, b);
-      if (out->rank() == 0) {
-        DenseUniTensor *tmp = new DenseUniTensor();
-        tmp->_block = ((BlockFermionicUniTensor *)out.get())->_blocks[0];
-        out = boost::intrusive_ptr<UniTensor_base>(tmp);
-      }
       return out;
     }
     boost::intrusive_ptr<UniTensor_base> Trace(const cytnx_int64 &a, const cytnx_int64 &b) {
       //[21 Aug 2024] This is a copy from BlockUniTensor; the tensor type was adapted
       boost::intrusive_ptr<UniTensor_base> out = this->clone();
       out->Trace_(a, b);
-      if (out->rank() == 0) {
-        DenseUniTensor *tmp = new DenseUniTensor();
-        tmp->_block = ((BlockFermionicUniTensor *)out.get())->_blocks[0];
-        out = boost::intrusive_ptr<UniTensor_base>(tmp);
-      }
       return out;
     }
 
@@ -2477,7 +2622,7 @@ namespace cytnx {
     cytnx_int16 &at_for_sparse(const std::vector<cytnx_uint64> &locator, const cytnx_int16 &aux);
 
     void _save_dispatch(std::fstream &f) const;
-    void _load_dispatch(std::fstream &f);
+    void _load_dispatch(std::fstream &f, unsigned int version);
 
     // this will remove the [q_index]-th qnum at [bond_idx]-th Bond!
     void truncate_(const std::string &label, const cytnx_uint64 &q_index);
@@ -2486,11 +2631,11 @@ namespace cytnx {
     void Add_(const boost::intrusive_ptr<UniTensor_base> &rhs);
     void Add_(const Scalar &rhs) {
       cytnx_error_msg(true,
-                      "[ERROR] cannot perform elementwise arithmetic '+' between Scalar and "
+                      "[ERROR] Cannot perform elementwise arithmetic '+' between Scalar and "
                       "BlockFermionicUniTensor.\n %s "
                       "\n",
                       "This operation would destroy the block structure. [Suggest] Avoid or use "
-                      "get/set_block(s) to do operation on blocks.");
+                      "get/put_block(s) to do operation on blocks.");
     }
 
     void Mul_(const boost::intrusive_ptr<UniTensor_base> &rhs);
@@ -2499,32 +2644,32 @@ namespace cytnx {
     void Sub_(const boost::intrusive_ptr<UniTensor_base> &rhs);
     void Sub_(const Scalar &rhs) {
       cytnx_error_msg(true,
-                      "[ERROR] cannot perform elementwise arithmetic '-' between Scalar and "
+                      "[ERROR] Cannot perform elementwise arithmetic '-' between Scalar and "
                       "BlockFermionicUniTensor.\n %s "
                       "\n",
                       "This operation would destroy the block structure. [Suggest] Avoid or use "
-                      "get/set_block(s) to do operation on blocks.");
+                      "get/put_block(s) to do operation on blocks.");
     }
     void lSub_(const Scalar &lhs) {
       cytnx_error_msg(true,
-                      "[ERROR] cannot perform elementwise arithmetic '-' between Scalar and "
+                      "[ERROR] Cannot perform elementwise arithmetic '-' between Scalar and "
                       "BlockFermionicUniTensor.\n %s "
                       "\n",
                       "This operation would destroy the block structure. [Suggest] Avoid or use "
-                      "get/set_block(s) to do operation on blocks.");
+                      "get/put_block(s) to do operation on blocks.");
     }
 
     void Div_(const boost::intrusive_ptr<UniTensor_base> &rhs);
     void Div_(const Scalar &rhs);
     void lDiv_(const Scalar &lhs) {
       cytnx_error_msg(true,
-                      "[ERROR] cannot perform elementwise arithmetic '/' between Scalar and "
+                      "[ERROR] Cannot perform elementwise arithmetic '/' between Scalar and "
                       "BlockFermionicUniTensor.\n %s "
                       "\n",
                       "This operation would cause division by zero on non-block elements. "
-                      "[Suggest] Avoid or use get/set_block(s) to do operation on blocks.");
+                      "[Suggest] Avoid or use get/put_block(s) to do operation on blocks.");
     }
-    void from_(const boost::intrusive_ptr<UniTensor_base> &rhs, const bool &force);
+    void from_(const boost::intrusive_ptr<UniTensor_base> &rhs, bool force, cytnx_double tol = 0.);
 
     void group_basis_();
 
@@ -2563,6 +2708,13 @@ namespace cytnx {
     void beauty_print_block(std::ostream &os, const cytnx_uint64 &Nin, const cytnx_uint64 &Nout,
                             const std::vector<cytnx_uint64> &qn_indices,
                             const std::vector<Bond> &bonds, const Tensor &block) const;
+
+   private:
+    // additional information for fermions (#841): if true, the sign of the corresponding
+    // block needs to be flipped. Must stay in lockstep with _blocks (one entry per block);
+    // outside the class it can only be modified through reset_signflip_()/erase_signflip_()
+    // above, each of which preserves that invariant.
+    std::vector<cytnx_bool> _signflip;
   };
   /// @endcond
 
@@ -2682,7 +2834,6 @@ namespace cytnx {
     */
     void Init(const Tensor &in_tensor, const bool &is_diag = false, const cytnx_int64 &rowrank = -1,
               const std::vector<std::string> &in_labels = {}, const std::string &name = "") {
-      // std::cout << "[entry!]" << std::endl;
       boost::intrusive_ptr<UniTensor_base> out(new DenseUniTensor());
       out->Init_by_Tensor(in_tensor, is_diag, rowrank, name);
       this->_impl = out;
@@ -2694,26 +2845,26 @@ namespace cytnx {
     /**
     @brief Construct a UniTensor.
     @param[in] bonds the bond list. Each bond will be deep copy( not a shared view of bond object
-    with input bond)
+        with input bond)
     @param[in] in_labels the labels for each rank(bond)
     @param[in] rowrank the rank of physical row space.
     @param[in] dtype the data type of the UniTensor. It can be any type defined in cytnx::Type.
     @param[in] device the device that the UniTensor is put on. It can be any device defined in
-    cytnx::Device.
+        cytnx::Device.
     @param[in] is_diag if the constructed UniTensor is a diagonal UniTensor.
         This can only be assigned true when the UniTensor is square and rank-2 UniTensor.
         The UniTensor must have one in-bond and one out-bond.
     @pre
         1. the bonds cannot contain simutaneously untagged bond(s) and tagged bond(s)
         2. If the bonds are with symmetry (qnums), the symmetry types should be the same across
-    all the bonds.
+           all the bonds.
     */
     UniTensor(const std::vector<Bond> &bonds, const std::vector<std::string> &in_labels = {},
               const cytnx_int64 &rowrank = -1, const unsigned int &dtype = Type.Double,
               const int &device = Device.cpu, const bool &is_diag = false,
               const std::string &name = "")
         : _impl(new UniTensor_base()) {
-  #ifdef UNI_DEBUG
+#ifdef UNI_DEBUG
       cytnx_warning_msg(
         true,
         "[DEBUG] message: entry for UniTensor(const std::vector<Bond> &bonds, const "
@@ -2721,7 +2872,7 @@ namespace cytnx {
         "int "
         "&dtype=Type.Double, const int &device = Device.cpu, const bool &is_diag=false)%s",
         "\n");
-  #endif
+#endif
       this->Init(bonds, in_labels, rowrank, dtype, device, is_diag, name);
     }
 
@@ -2738,26 +2889,22 @@ namespace cytnx {
 
     /**
     @brief Initialize the UniTensor with the given arguments.
-        @details This is the initial function of the UniTensor. If you want to initialize
-           your UniTensor after declaring just a 'void' UniTensor. You can use this
-       function to  initialize it.
-    @param[in] bonds the bond list. Each bond will be deep copy( not a shared view of
-           bond object with input bond)
+    @details This is the initial function of the UniTensor. If you want to initialize your UniTensor
+        after declaring just a 'void' UniTensor. You can use this function to  initialize it.
+    @param[in] bonds the bond list. Each bond will be deep copy( not a shared view of bond object
+        with input bond)
     @param[in] in_labels the labels for each rank(bond)
     @param[in] rowrank the rank of physical row space
     @param[in] dtype the dtype of the UniTensor. It can be any type defined in cytnx::Type.
     @param[in] device the device that the UniTensor is put on. It can be any device defined in
-    cytnx::Device.
-    @param[in] is_diag if the constructed UniTensor is a diagonal UniTensor. This can
-           only be assigned true when the UniTensor is square, untagged and rank-2
-           UniTensor.
+        cytnx::Device.
+    @param[in] is_diag if the constructed UniTensor is a diagonal UniTensor. This can only be
+        assigned true when the UniTensor is square, untagged and rank-2 UniTensor.
     @param[in] name user specified name of the UniTensor.
-        @pre Please ensure that all of the Bond in \p bonds should be all symmetric or
-          non-symmetric. You cannot mix them.
-        @see
-    UniTensor(const std::vector<Bond> &bonds, const std::vector<std::string> &in_labels,
-              const cytnx_int64 &rowrank, const unsigned int &dtype, const int &device,
-                          const bool &is_diag)
+    @pre Please ensure that all of the Bond in \p bonds should be all symmetric or non-symmetric.
+        You cannot mix them.
+    @see UniTensor(const std::vector<Bond> &bonds, const std::vector<std::string> &in_labels, const
+        cytnx_int64 &rowrank, const unsigned int &dtype, const int &device, const bool &is_diag)
     */
     UniTensor &Init(const std::vector<Bond> &bonds, const std::vector<std::string> &in_labels = {},
                     const cytnx_int64 &rowrank = -1, const unsigned int &dtype = Type.Double,
@@ -2775,8 +2922,6 @@ namespace cytnx {
           if (sym_fver == -1)
             sym_fver = bonds[i]._impl->_degs.size();
           else {
-            // std::cout << sym_fver << " " <<
-            // bonds[i]._impl->_degs.size() << std::endl;
             cytnx_error_msg((bool(sym_fver) ^ bool(bonds[i]._impl->_degs.size())),
                             "[ERROR] When initializing a UniTensor with symmetries, all Bonds must "
                             "be in the same format!%s",
@@ -2790,36 +2935,24 @@ namespace cytnx {
           }
         } else
           cytnx_error_msg(
-            is_sym, "[ERROR] cannot have bonds with mixing of symmetry and non-symmetry.%s", "\n");
+            is_sym, "[ERROR] Cannot have bonds with mixing of symmetry and non-symmetry.%s", "\n");
       }
 
       // dynamical dispatch:
       if (is_sym) {
-  #ifdef UNI_DEBUG
+#ifdef UNI_DEBUG
         cytnx_warning_msg(true, "[DEBUG] message: entry dispatch: UniTensor: symmetric%s", "\n");
-  #endif
-        // cytnx_warning_msg(true,"[warning, still developing, some functions will display
-        // \"[Developing]\"][SparseUniTensor]%s","\n");
-        if (sym_fver == 0) {
-          // boost::intrusive_ptr<UniTensor_base> out(new SparseUniTensor());
-          // this->_impl = out;
-          cytnx_error_msg(true,
-                          "[ERROR] internal error! [legacy Sparse entry] the Bond is symmetry but "
-                          "the version is not properly determined!%s",
-                          "\n")
-        } else if (sym_fver == -1) {
-          cytnx_error_msg(true,
-                          "[ERROR] internal error! the Bond is symmetry but the version is not "
-                          "properly determined!%s",
-                          "\n");
+#endif
+        cytnx_error_msg(
+          sym_fver < 1,
+          "[ERROR] Symmetric tensor, but no degeneracies given. The UniTensor seems broken.%s",
+          "\n");
+        if (fermionic) {
+          boost::intrusive_ptr<UniTensor_base> out(new BlockFermionicUniTensor());
+          this->_impl = out;
         } else {
-          if (fermionic) {
-            boost::intrusive_ptr<UniTensor_base> out(new BlockFermionicUniTensor());
-            this->_impl = out;
-          } else {
-            boost::intrusive_ptr<UniTensor_base> out(new BlockUniTensor());
-            this->_impl = out;
-          }
+          boost::intrusive_ptr<UniTensor_base> out(new BlockUniTensor());
+          this->_impl = out;
         }
       } else {
         boost::intrusive_ptr<UniTensor_base> out(new DenseUniTensor());
@@ -2830,18 +2963,26 @@ namespace cytnx {
     }
 
     /**
-    @brief Set the name of a UniTensor.
+    @brief Set the name of a UniTensor, in-place.
         @details You can use this function to give a name for the UniTensor.
     @param[in] in Input the name you want to set for the UniTensor. It should be a string.
-        @return UniTensor
+        @return UniTensor& (self)
     */
-    UniTensor &set_name(const std::string &in) {
-      this->_impl->set_name(in);
+    UniTensor &set_name_(const std::string &in) {
+      this->_impl->set_name_(in);
       return *this;
     }
 
     /**
-    @brief Set a new label for bond at the assigned index.
+    @deprecated This function is deprecated. Please use set_name_(const std::string &in) instead.
+    */
+    [[deprecated("Please use set_name_(const std::string &in) instead.")]] UniTensor &set_name(
+      const std::string &in) {
+      return this->set_name_(in);
+    }
+
+    /**
+    @brief Set a new label for bond at the assigned index, in-place.
     @param[in] idx the index of the bond.
     @param[in] new_label the new label that is assign to the bond.
     @note
@@ -2850,21 +2991,21 @@ namespace cytnx {
         2. Compared to relabel(const cytnx_int64 &idx, const std::string &new_label) const,
         this function set the new label and return self.
     */
-    UniTensor &set_label(const cytnx_int64 &idx, const std::string &new_label) {
-      this->_impl->set_label(idx, new_label);
+    UniTensor &set_label_(const cytnx_int64 &idx, const std::string &new_label) {
+      this->_impl->set_label_(idx, new_label);
       return *this;
     }
 
     /**
-          @see set_label(const cytnx_int64 &idx, const std::string &new_label)
+          @see set_label_(const cytnx_int64 &idx, const std::string &new_label)
     */
-    UniTensor &set_label(const cytnx_int64 &idx, const char *new_label) {
-      this->_impl->set_label(idx, std::string(new_label));
+    UniTensor &set_label_(const cytnx_int64 &idx, const char *new_label) {
+      this->_impl->set_label_(idx, std::string(new_label));
       return *this;
     }
 
     /**
-    @brief set a new label for bond to replace one of the current label.
+    @brief set a new label for bond to replace one of the current label, in-place.
     @param[in] old_label the current label of the bond.
     @param[in] new_label the new label that is assign to the bond.
     @note
@@ -2873,33 +3014,97 @@ namespace cytnx {
         2. Compared to relabel(const std::string &old_label, const std::string &new_label) const,
         this function set the new label and return self.
     */
-    UniTensor &set_label(const std::string &old_label, const std::string &new_label) {
-      this->_impl->set_label(old_label, new_label);
+    UniTensor &set_label_(const std::string &old_label, const std::string &new_label) {
+      this->_impl->set_label_(old_label, new_label);
       return *this;
+    }
+
+    /**
+          @see set_label_(const std::string &old_label, const std::string &new_label)
+    */
+    UniTensor &set_label_(const char *old_label, const std::string &new_label) {
+      this->_impl->set_label_(std::string(old_label), new_label);
+      return *this;
+    }
+
+    /**
+          @see set_label_(const std::string &old_label, const std::string &new_label)
+    */
+    UniTensor &set_label_(const std::string &old_label, const char *new_label) {
+      this->_impl->set_label_(old_label, std::string(new_label));
+      return *this;
+    }
+
+    /**
+          @see set_label_(const std::string &old_label, const std::string &new_label)
+    */
+    UniTensor &set_label_(const char *old_label, const char *new_label) {
+      this->_impl->set_label_(std::string(old_label), std::string(new_label));
+      return *this;
+    }
+
+    /**
+    @deprecated This function is deprecated. Please use \n
+        UniTensor &set_label_(const cytnx_int64 &idx, const std::string &new_label)\n
+      instead.
+    */
+    [[deprecated(
+      "Please use set_label_(const cytnx_int64 &idx, const std::string &new_label) "
+      "instead.")]] UniTensor &
+      set_label(const cytnx_int64 &idx, const std::string &new_label) {
+      return this->set_label_(idx, new_label);
+    }
+
+    /**
+          @see set_label(const cytnx_int64 &idx, const std::string &new_label)
+    */
+    [[deprecated(
+      "Please use set_label_(const cytnx_int64 &idx, const char *new_label) "
+      "instead.")]] UniTensor &
+      set_label(const cytnx_int64 &idx, const char *new_label) {
+      return this->set_label_(idx, new_label);
+    }
+
+    /**
+    @deprecated This function is deprecated. Please use \n
+        UniTensor &set_label_(const std::string &old_label, const std::string &new_label)\n
+      instead.
+    */
+    [[deprecated(
+      "Please use set_label_(const std::string &old_label, const std::string "
+      "&new_label) instead.")]] UniTensor &
+      set_label(const std::string &old_label, const std::string &new_label) {
+      return this->set_label_(old_label, new_label);
     }
 
     /**
           @see set_label(const std::string &old_label, const std::string &new_label)
     */
-    UniTensor &set_label(const char *old_label, const std::string &new_label) {
-      this->_impl->set_label(std::string(old_label), new_label);
-      return *this;
+    [[deprecated(
+      "Please use set_label_(const char *old_label, const std::string &new_label) "
+      "instead.")]] UniTensor &
+      set_label(const char *old_label, const std::string &new_label) {
+      return this->set_label_(old_label, new_label);
     }
 
     /**
           @see set_label(const std::string &old_label, const std::string &new_label)
     */
-    UniTensor &set_label(const std::string &old_label, const char *new_label) {
-      this->_impl->set_label(old_label, std::string(new_label));
-      return *this;
+    [[deprecated(
+      "Please use set_label_(const std::string &old_label, const char *new_label) "
+      "instead.")]] UniTensor &
+      set_label(const std::string &old_label, const char *new_label) {
+      return this->set_label_(old_label, new_label);
     }
 
     /**
           @see set_label(const std::string &old_label, const std::string &new_label)
     */
-    UniTensor &set_label(const char *old_label, const char *new_label) {
-      this->_impl->set_label(std::string(old_label), std::string(new_label));
-      return *this;
+    [[deprecated(
+      "Please use set_label_(const char *old_label, const char *new_label) "
+      "instead.")]] UniTensor &
+      set_label(const char *old_label, const char *new_label) {
+      return this->set_label_(old_label, new_label);
     }
 
     /*
@@ -2910,24 +3115,29 @@ namespace cytnx {
     */
 
     /**
-    @brief Set new labels for all the bonds.
-    @param[in] new_labels the new labels for each bond.
-    @note
-        1. the new assign label cannot be the same as the label of any other bonds in the
-    UniTensor. ( cannot have duplicate labels )
-        2. Compared to relabels(const std::vector<std::string> &new_labels) const, this
-        function set the new label and return self.
+    @deprecated This function is deprecated. Please use \n
+        UniTensor &relabel_(const std::vector<std::string> &new_labels)\n
+      instead.
     */
-    UniTensor &set_labels(const std::vector<std::string> &new_labels) {
+    [[deprecated(
+      "Please use "
+      "UniTensor &relabel_(const std::vector<std::string> &new_labels) "
+      "instead.")]] UniTensor &
+      set_labels(const std::vector<std::string> &new_labels) {
       this->_impl->set_labels(new_labels);
       return *this;
     }
 
     /**
-          @see
-    set_labels(const std::vector<std::string> &new_labels)
-         */
-    UniTensor &set_labels(const std::initializer_list<char *> &new_labels) {
+    @deprecated This function is deprecated. Please use \n
+        UniTensor &relabel_(const std::initializer_list<char *> &new_labels)\n
+      instead.
+    */
+    [[deprecated(
+      "Please use "
+      "UniTensor &relabel_(const std::initializer_list<char *> &new_labels) "
+      "instead.")]] UniTensor &
+      set_labels(const std::initializer_list<char *> &new_labels) {
       std::vector<char *> new_lbls(new_labels);
       std::vector<std::string> vs(new_lbls.size());
       transform(new_lbls.begin(), new_lbls.end(), vs.begin(),
@@ -2956,20 +3166,28 @@ namespace cytnx {
 
     template <class T>
     T &item() {
-      cytnx_error_msg(this->is_blockform(),
-                      "[ERROR] cannot use item on UniTensor with Symmetry.\n suggestion: use "
-                      "get_block()/get_blocks() first.%s",
-                      "\n");
+      if (this->is_blockform()) {
+        cytnx_error_msg(
+          !this->is_scalar(),
+          "[ERROR] Cannot use item on a non-scalar UniTensor with Symmetry.\n suggestion: use "
+          "get_block()/get_blocks() first.%s",
+          "\n");
+        return this->_impl->get_block_(0).item<T>();
+      }
 
       DenseUniTensor *tmp = static_cast<DenseUniTensor *>(this->_impl.get());
       return tmp->_block.item<T>();
     }
 
     Scalar::Sproxy item() const {
-      cytnx_error_msg(this->is_blockform(),
-                      "[ERROR] cannot use item on UniTensor with Symmetry.\n suggestion: use "
-                      "get_block()/get_blocks() first.%s",
-                      "\n");
+      if (this->is_blockform()) {
+        cytnx_error_msg(
+          !this->is_scalar(),
+          "[ERROR] Cannot use item on a non-scalar UniTensor with Symmetry.\n suggestion: use "
+          "get_block()/get_blocks() first.%s",
+          "\n");
+        return this->_impl->get_block_(0).item();
+      }
 
       DenseUniTensor *tmp = static_cast<DenseUniTensor *>(this->_impl.get());
       return tmp->_block.item();
@@ -3006,6 +3224,36 @@ namespace cytnx {
         @see uten_type_str()
     */
     int uten_type() const { return this->_impl->uten_type(); }
+
+    /**
+    @brief Return whether the UniTensor is uninitialized.
+    @return bool
+    */
+    bool is_void() const { return this->uten_type() == UTenType.Void; }
+
+    /**
+    @brief whether the UniTensor is an initialized rank-0 scalar UniTensor
+    @return [bool] true if the UniTensor has rank 0 and is initialized
+    */
+    bool is_scalar() const { return !this->is_void() && this->rank() == 0; }
+
+    /**
+    @brief Return the total number of logical elements in the UniTensor.
+    @details For block UniTensors this is the dense size implied by the bond dimensions, not the
+    number of physically stored block coefficients.
+    @return [cytnx_uint64] 1 for a rank-0 scalar, 0 for a void UniTensor or any zero extent.
+    */
+    cytnx_uint64 size() const {
+      if (this->is_void()) return 0;
+      cytnx_uint64 result = 1;
+      for (const cytnx_uint64 extent : this->shape()) result *= extent;
+      return result;
+    }
+
+    /**
+    @brief whether the UniTensor is initialized and has no logical elements
+    */
+    bool is_empty() const { return !this->is_void() && this->size() == 0; }
 
     /**
     @brief Return the device of the UniTensor.
@@ -3095,11 +3343,6 @@ namespace cytnx {
     */
     const std::vector<Bond> &bonds() const { return this->_impl->bonds(); }
 
-    /**
-        @see bonds();
-    */
-    std::vector<Bond> &bonds() { return this->_impl->bonds(); }
-
     const Bond &bond_(const cytnx_uint64 &idx) const { return this->_impl->bond_(idx); }
     Bond &bond_(const cytnx_uint64 &idx) { return this->_impl->bond_(idx); }
 
@@ -3122,16 +3365,6 @@ namespace cytnx {
      * @return std::vector<bool>
      */
     std::vector<bool> signflip() const { return this->_impl->signflip(); }
-
-    /**
-     * @brief Get reference to the sign information of a fermionic UniTensor.
-     * @details Length is the number of blocks in the UniTensor. If the return is true, the sign of
-     * the elements of the corresponding block needs to be flipped.
-     * @warning This is an inline version which returns a reference. Changes to the reference affect
-     * the tensor!
-     * @return std::vector<bool> &
-     */
-    std::vector<bool> &signflip_() { return this->_impl->signflip_(); }
 
     /**
      * @brief Check whether the UniTensor is in block form.
@@ -3191,14 +3424,12 @@ namespace cytnx {
     }
     /**
     @deprecated This function is deprecated. Please use \n
-        UniTensor &relabel_(const std::vector<std::string> &old_labels,
-                        const std::vector<std::string> &new_labels)\n
+        UniTensor &relabel_(const std::vector<std::string> &new_labels)\n
       instead.
     */
     [[deprecated(
       "Please use "
-      "UniTensor &relabel_(const std::vector<std::string> &old_labels, const "
-      "std::vector<std::string> &new_labels) "
+      "UniTensor &relabel_(const std::vector<std::string> &new_labels) "
       "instead.")]] UniTensor &
       relabels_(const std::vector<std::string> &new_labels) {
       this->_impl->relabels_(new_labels);
@@ -3521,7 +3752,7 @@ namespace cytnx {
     }
 
     /**
-    @brief Return a new UniTensor that cast to different data type.
+    @brief Return a new UniTensor whose elements are casted to a different data type.
         @param[in] new_type the new data type. It an be any type defined in cytnx::Type.
         @return UniTensor
         @attention If the \p new_type is same as dtype of the original UniTensor, return self.
@@ -3538,11 +3769,11 @@ namespace cytnx {
 
     /**
      * @brief permute the legs of the UniTensor
-     * @param[in] mapper the mapper of the permutation. This mapper is mapped by bond index if
-     *    \p by_label is false, otherwise it is mapped by bond label.
+     * @param[in] mapper the mapper of the permutation by bond indices
      * @param[in] rowrank the new rowrank after the permutation
      * @return UniTensor
-     * @warning \p by_label will be deprecated!
+     * @warning It is recommended to use \ref permute(const std::vector<std::string> &mapper, const
+     * cytnx_int64 &rowrank) instead
      */
     UniTensor permute(const std::vector<cytnx_int64> &mapper,
                       const cytnx_int64 &rowrank = -1) const {
@@ -3553,7 +3784,7 @@ namespace cytnx {
 
     /**
      * @brief permute the legs of the UniTensor by labels
-     * @param[in] mapper the mapper by babels
+     * @param[in] mapper the mapper of the permutation by labels
      * @param[in] rowrank the row rank
      * @return UniTensor
      */
@@ -3565,8 +3796,10 @@ namespace cytnx {
     }
 
     /**
-        @see permute(const std::vector<std::string> &mapper, const cytnx_int64 &rowrank = -1)
-        */
+    @see permute(const std::vector<std::string> &mapper, const cytnx_int64 &rowrank = -1)
+    @warning It is recommended to use \ref permute(const std::vector<std::string> &mapper, const
+       cytnx_int64 &rowrank) instead
+    */
     UniTensor permute(const std::initializer_list<char *> &mapper,
                       const cytnx_int64 &rowrank = -1) const {
       std::vector<char *> mprs = mapper;
@@ -3578,28 +3811,22 @@ namespace cytnx {
     }
 
     /**
-    @deprecated This function is deprecated. Please use \n
-      permute_(const std::vector<std::string> &mapper, const cytnx_int64 &rowrank)\n
-          instead.
-    @brief permute the lags of the UniTensor, inplacely.
-    @param[in] mapper the mapper by labels
+    @brief permute the legs of the UniTensor, inplacely.
+    @param[in] mapper the mapper of the permutation by labels
     @param[in] rowrank the row rank after the permutation
-          @warning \p by_label will be deprecated!
+    @warning It is recommended to use \ref permute_(const std::vector<std::string> &mapper, const
+    cytnx_int64 &rowrank) instead
     */
-    [[deprecated(
-      "Please use "
-      "UniTensor &permute_(const std::vector<std::string> &mapper, const cytnx_int64 &rowrank) "
-      "instead.")]] UniTensor &
-      permute_(const std::vector<cytnx_int64> &mapper, const cytnx_int64 &rowrank = -1) {
+    UniTensor &permute_(const std::vector<cytnx_int64> &mapper, const cytnx_int64 &rowrank = -1) {
       this->_impl->permute_(mapper, rowrank);
       return *this;
     }
 
     /**
     @brief permute the legs of the UniTensor, inplacely.
-    @param[in] mapper the mapper by labels
+    @param[in] mapper the mapper of the permutation by labels
     @param[in] rowrank the row rank after the permutation
-        @see permute(const std::vector<std::string> &mapper, const cytnx_int64 &rowrank = -1)
+    @see permute(const std::vector<std::string> &mapper, const cytnx_int64 &rowrank = -1)
     */
     UniTensor &permute_(const std::vector<std::string> &mapper, const cytnx_int64 &rowrank = -1) {
       this->_impl->permute_(mapper, rowrank);
@@ -3611,11 +3838,13 @@ namespace cytnx {
      * @details The indices are permuted, but no fermionic sign flips occur. Use with care! This is
      * usually not intended, since fermionic permutations create sign flips! This should typically
      * only be used to compare tensors in different sign conventions with each other.
-     * @param[in] mapper the mapper of the permutation. This mapper is mapped by bond index if
-     *    \p by_label is false, otherwise it is mapped by bond label.
+     * @param[in] mapper the mapper of the permutation by indices
      * @param[in] rowrank the new rowrank after the permutation
      * @return UniTensor
-     * @warning \p by_label will be deprecated!
+     * @warning It is recommended to use \ref permute_nosignflip(const std::vector<std::string>
+     * &mapper, const cytnx_int64 &rowrank) instead
+     * @warning Usually, the signs should change when permuting a fermionic UniTensor. Use permute
+     * instead, unless you are really sure you want to permute without signflips!
      */
     UniTensor permute_nosignflip(const std::vector<cytnx_int64> &mapper,
                                  const cytnx_int64 &rowrank = -1) const {
@@ -3629,9 +3858,11 @@ namespace cytnx {
      * @details The indices are permuted, but no fermionic sign flips occur. Use with care! This is
      * usually not intended, since fermionic permutations create sign flips! This should typically
      * only be used to compare tensors in different sign conventions with each other.
-     * @param[in] mapper the mapper by babels
+     * @param[in] mapper the mapper of the permutation by labels
      * @param[in] rowrank the row rank
      * @return UniTensor
+     * @warning Usually, the signs should change when permuting a fermionic UniTensor. Use permute_
+     * instead, unless you are really sure you want to permute without signflips!
      */
     UniTensor permute_nosignflip(const std::vector<std::string> &mapper,
                                  const cytnx_int64 &rowrank = -1) const {
@@ -3641,15 +3872,16 @@ namespace cytnx {
     }
 
     /**
-        @see permute_nosignflip(const std::vector<std::string> &mapper, const cytnx_int64 &rowrank
-       = -1)
+        @see permute_nosignflip(const std::vector<std::string> &mapper, const cytnx_int64 &rowrank)
+        @warning It is recommended to use \ref permute_nosignflip(const std::vector<std::string>
+       &mapper, const cytnx_int64 &rowrank) instead
         */
-    UniTensor permute_nosignflip(const std::initializer_list<char *> &mapper,
+    UniTensor permute_nosignflip(const std::initializer_list<const char *> &mapper,
                                  const cytnx_int64 &rowrank = -1) const {
-      std::vector<char *> mprs = mapper;
+      std::vector<const char *> mprs = mapper;
       std::vector<std::string> vs(mprs.size());
       transform(mprs.begin(), mprs.end(), vs.begin(),
-                [](char *x) -> std::string { return std::string(x); });
+                [](const char *x) -> std::string { return std::string(x); });
 
       return this->permute_nosignflip(vs, rowrank);
     }
@@ -3659,11 +3891,12 @@ namespace cytnx {
     @details The indices are permuted, but no fermionic sign flips occur. Use with care! This is
     usually not intended, since fermionic permutations create sign flips! This should typically only
     be used to compare tensors in different sign conventions with each other.
-    @deprecated It is recommended to use \ref
-      permute_(const std::vector<std::string> &mapper, const cytnx_int64 &rowrank = -1)
-    @param[in] mapper the mapper by labels
+    @param[in] mapper the mapper of the permutation by indices
     @param[in] rowrank the row rank after the permutation
-          @warning \p by_label will be deprecated!
+    @warning It is recommended to use \ref permute_(const std::vector<std::string> &mapper, const
+    cytnx_int64 &rowrank) instead
+    @warning Usually, the signs should change when permuting a fermionic UniTensor. Use permute_
+    instead, unless you are really sure you want to permute without signflips!
     */
     UniTensor &permute_nosignflip_(const std::vector<cytnx_int64> &mapper,
                                    const cytnx_int64 &rowrank = -1) {
@@ -3676,9 +3909,11 @@ namespace cytnx {
     @details The indices are permuted, but no fermionic sign flips occur. Use with care! This is
     usually not intended, since fermionic permutations create sign flips! This should typically only
     be used to compare tensors in different sign conventions with each other.
-    @param[in] mapper the mapper by labels
+    @param[in] mapper the mapper of the permutation by labels
     @param[in] rowrank the row rank after the permutation
-        @see permute(const std::vector<std::string> &mapper, const cytnx_int64 &rowrank = -1)
+    @see permute(const std::vector<std::string> &mapper, const cytnx_int64 &rowrank = -1)
+    @warning Usually, the signs should change when permuting a fermionic UniTensor. Use permute
+    instead, unless you are really sure you want to permute without signflips!
     */
     UniTensor &permute_nosignflip_(const std::vector<std::string> &mapper,
                                    const cytnx_int64 &rowrank = -1) {
@@ -3686,18 +3921,79 @@ namespace cytnx {
       return *this;
     }
 
-    // void permute_( const std::initializer_list<char*> &mapper, const cytnx_int64 &rowrank= -1){
-    //     std::vector<char*> mprs = mapper;
-    //     std::vector<std::string> vs(mprs.size());
-    //     transform(mprs.begin(),mprs.end(),vs.begin(),[](char * x) -> std::string { return
-    //     std::string(x); });
+    /**
+    @brief Apply a twist (or braids/self-swap) operation to a given bond; No effect for bosonic
+    tensors; for a fermionic tensor, this means that a signflip occurs for all blocks where the
+    bond has odd fermion parity
+    @param[in] label bond label on which the twist shall be applied
+    @note This always applies the twist to the bond, ignoring its direction or whether they are
+    incoming or outgoing bonds.
+    */
+    UniTensor twist(const std::string &label) const {
+      UniTensor out = this->clone();
+      out._impl->twist_(label);
+      return out;
+    }
+    /**
+    @brief Apply a twist (or braids/self-swap) operation to a given bond; No effect for bosonic
+    tensors; for a fermionic tensor, this means that a signflip occurs for all blocks where the
+    bond has odd fermion parity
+    @param[in] idx bond index on which the twist shall be applied
+    @note This always applies the twist to the bond, ignoring its direction or whether they are
+    incoming or outgoing bonds.
+    */
+    UniTensor twist(const cytnx_int64 &idx) const {
+      UniTensor out = this->clone();
+      out._impl->twist_(idx);
+      return out;
+    }
+    /**
+    @brief Inline version
+    @param[in] label bond label on which the twist shall be applied
+    @see twist(const std::string &label)
+    */
+    UniTensor &twist_(const std::string &label) {
+      this->_impl->twist_(label);
+      return *this;
+    }
+    /**
+    @brief Inline version
+    @param[in] idx bond index on which the twist shall be applied
+    @see twist(const cytnx_int64 &idx)
+    */
+    UniTensor &twist_(const cytnx_int64 &idx) {
+      this->_impl->twist_(idx);
+      return *this;
+    }
 
-    //     this->permute_(vs,rowrank);
-    // }
-
-    // void permute_(const std::vector<cytnx_int64> &mapper, const cytnx_int64 &rowrank = -1) {
-    //   this->_impl->permute_(mapper, rowrank);
-    // }
+    /**
+    @brief Apply twists to all right bonds (>= rowrank) with bond type BD_KET
+    @details For bosonic tensors, nothing changes. For fermions, this makes sure that bra- and
+    ket-states can be contracted correctly. For example, a scalar product <A|B> between ket states A
+    and B represented by fermionic tensors with incoming and outgoing legs, can be calculated
+    correctly by contract(Adag.fermion_twists_(), B). This example asumes that Adag is the dagger of
+    A and has rowrank=0, while B has maximal rowrank. Applying fermion_twists_ to B would have no
+    effect in this case and is thus safe to do. Similarly, this can be applied to linear operators.
+    If M is an operator, then its first rowrank indices correspond to ket bonds and are not affected
+    by fermion_twists_. For the remaining bonds, a twist is applied if they are not of type BD_BRA.
+    The combination of this method to bra states, ket states and linear operators in a Hilbert
+    space, together with contractions, ensures that scalar products can be executed as desired.
+    @warning The rowrank must be set correctly before applying this method.
+    */
+    UniTensor fermion_twists() const {
+      UniTensor out = this->clone();
+      out._impl->fermion_twists_();
+      return out;
+    }
+    /**
+    @brief Inline version
+    @see fermion_twists()
+    @warning The rowrank must be set correctly before applying this method.
+    */
+    UniTensor &fermion_twists_() {
+      this->_impl->fermion_twists_();
+      return *this;
+    }
 
     /**
     @brief Make the UniTensor contiguous by coalescing the memory (storage).
@@ -3739,7 +4035,7 @@ namespace cytnx {
     returned by signflip() are false.
         @see apply()
     */
-    UniTensor apply_() {
+    UniTensor &apply_() {
       this->_impl = this->_impl->apply_();
       return *this;
     }
@@ -3753,13 +4049,13 @@ namespace cytnx {
     }
 
     /**
-    @brief Print all of the blocks in the UniTensor.
+    @brief Print all blocks of the UniTensor.
         @param[in] full_info whether need to print the full information of the blocks
     */
     void print_blocks(const bool &full_info = true) const { this->_impl->print_blocks(full_info); }
 
     /**
-    @brief Given a index and print out the corresponding block of the UniTensor.
+    @brief Print out the block of the UniTensor with a given block index number.
         @param[in] idx the input index
         @param[in] full_info whether need to print the full information of the block
     */
@@ -3785,54 +4081,56 @@ namespace cytnx {
     }
 
     /**
-    @brief Get an element at specific location.
-        @param[in] locator the location of the element we want to access.
-        @note this API is only for C++.
+    @brief Get an element at a specific location.
+    @param[in] locator the location of the element we want to access.
+    @note this API is only for C++.
+    @warning For fermions, the signflip is not included and has to be multiplied by the user!
+    The reason behind this is that several UniTensors in different permutations can share the same
+    memory. Use signflip() to get the sign structure for each block.
     */
     template <class T>
     T &at(const std::vector<cytnx_uint64> &locator) {
-      // std::cout << "at " << this->is_blockform()  << std::endl;
       if (this->uten_type() == UTenType.Block || this->uten_type() == UTenType.BlockFermionic) {
         // [NEW] this will not check if it exists, if it is not then error will throw!
         T aux;
         return this->_impl->at_for_sparse(locator, aux);
-
-      } else if (this->uten_type() == UTenType.Sparse) {
-        if (this->_impl->elem_exists(locator)) {
-          T aux;
-          return this->_impl->at_for_sparse(locator, aux);
-        } else {
-          cytnx_error_msg(true, "[ERROR][SparseUniTensor] invalid location. break qnum block.%s",
-                          "\n");
-        }
-      } else {
+      } else if (this->uten_type() == UTenType.Dense) {
         return this->get_block_().at<T>(locator);
+      } else {
+        cytnx_error_msg(this->uten_type() == UTenType.Void,
+                        "[ERROR] UniTensor is not initialized and of type Void.%s", "\n");
+        cytnx_error_msg(
+          this->uten_type() == UTenType.Sparse,
+          "[ERROR] SparseUniTensor is deprecated. Use BlockUniTensor or LinOp instead.%s", "\n");
+        cytnx_error_msg(true, "[ERROR] UniTensor type '%s' not supported\n",
+                        this->uten_type_str().c_str());
       }
     }
 
     /**
-    @brief Get an element at specific location.
+    @brief Get an element at a specific location.
         @param[in] locator the location of the element we want to access.
         @note this API is only for C++.
+        @warning For fermions, the signflip is not included and has to be multiplied by the user!
+    The reason behind this is that several UniTensors in different permutations can share the same
+    memory. Use signflip() to get the sign structure for each block.
     */
     template <class T>
     const T &at(const std::vector<cytnx_uint64> &locator) const {
-      // std::cout << "at " << this->is_blockform()  << std::endl;
       if (this->uten_type() == UTenType.Block || this->uten_type() == UTenType.BlockFermionic) {
         // [NEW] this will not check if it exists, if it is not then error will throw!
         T aux;
         return this->_impl->at_for_sparse(locator, aux);
-
-      } else if (this->uten_type() == UTenType.Sparse) {
-        if (this->_impl->elem_exists(locator)) {
-          T aux;  // [workaround] use aux to dispatch.
-          return this->_impl->at_for_sparse(locator, aux);
-        } else {
-          cytnx_error_msg(true, "[ERROR][SparseUniTensor] invalid location. break qnum block.%s",
-                          "\n");
-        }
-      } else {
+      } else if (this->uten_type() == UTenType.Dense) {
         return this->get_block_().at<T>(locator);
+      } else {
+        cytnx_error_msg(this->uten_type() == UTenType.Void,
+                        "[ERROR] UniTensor is not initialized and of type Void.%s", "\n");
+        cytnx_error_msg(
+          this->uten_type() == UTenType.Sparse,
+          "[ERROR] SparseUniTensor is deprecated. Use BlockUniTensor or LinOp instead.%s", "\n");
+        cytnx_error_msg(true, "[ERROR] UniTensor type '%s' not supported\n",
+                        this->uten_type_str().c_str());
       }
     }
 
@@ -3881,40 +4179,48 @@ namespace cytnx {
     }
 
     /**
-    @brief Get an element at specific location.
+    @brief Get an element at a specific location.
     @details see more information at user guide 6.3.5.
+    @warning For fermions, the signflip is not included and has to be multiplied by the user! The
+    reason behind this is that several UniTensors in different permutations can share the same
+    memory. Use signflip() to get the sign structure for each block.
     */
     const Scalar::Sproxy at(const std::vector<cytnx_uint64> &locator) const {
       if (this->uten_type() == UTenType.Block || this->uten_type() == UTenType.BlockFermionic) {
         return this->_impl->at_for_sparse(locator);
-      } else if (this->uten_type() == UTenType.Sparse) {
-        if (this->_impl->elem_exists(locator)) {
-          return this->_impl->at_for_sparse(locator);
-        } else {
-          cytnx_error_msg(true, "[ERROR][SparseUniTensor] invalid location. break qnum block.%s",
-                          "\n");
-        }
-      } else {
+      } else if (this->uten_type() == UTenType.Dense) {
         return this->get_block_().at(locator);
+      } else {
+        cytnx_error_msg(this->uten_type() == UTenType.Void,
+                        "[ERROR] UniTensor is not initialized and of type Void.%s", "\n");
+        cytnx_error_msg(
+          this->uten_type() == UTenType.Sparse,
+          "[ERROR] SparseUniTensor is deprecated. Use BlockUniTensor or LinOp instead.%s", "\n");
+        cytnx_error_msg(true, "[ERROR] UniTensor type '%s' not supported\n",
+                        this->uten_type_str().c_str());
       }
     }
 
     /**
-    @brief Get an element at specific location.
+    @brief Get an element at a specific location.
     @details see more information at user guide 6.3.5.
+    @warning For fermions, the signflip is not included and has to be multiplied by the user! The
+    reason behind this is that several UniTensors in different permutations can share the same
+    memory. Use signflip() to get the sign structure for each block.
     */
     Scalar::Sproxy at(const std::vector<cytnx_uint64> &locator) {
       if (this->uten_type() == UTenType.Block || this->uten_type() == UTenType.BlockFermionic) {
         return this->_impl->at_for_sparse(locator);
-      } else if (this->uten_type() == UTenType.Sparse) {
-        if (this->_impl->elem_exists(locator)) {
-          return this->_impl->at_for_sparse(locator);
-        } else {
-          cytnx_error_msg(true, "[ERROR][SparseUniTensor] invalid location. break qnum block.%s",
-                          "\n");
-        }
-      } else {
+      } else if (this->uten_type() == UTenType.Dense) {
         return this->get_block_().at(locator);
+      } else {
+        cytnx_error_msg(this->uten_type() == UTenType.Void,
+                        "[ERROR] UniTensor is not initialized and of type Void.%s", "\n");
+        cytnx_error_msg(
+          this->uten_type() == UTenType.Sparse,
+          "[ERROR] SparseUniTensor is deprecated. Use BlockUniTensor or LinOp instead.%s", "\n");
+        cytnx_error_msg(true, "[ERROR] UniTensor type '%s' not supported\n",
+                        this->uten_type_str().c_str());
       }
     }
 
@@ -3962,11 +4268,14 @@ namespace cytnx {
       return this->at(new_locator);
     }
 
-    // return a clone of block
+    // return a copy of the block with the given block index
     /**
-    @brief Get the block of the UniTensor for a given index.
+    @brief Get the block of the UniTensor for a given block index.
         @param[in] idx the index of the block we want to get
         @return Tensor
+    @warning For fermions, the signflip is not included and has to be multiplied by the user! The
+    reason behind this is that several UniTensors in different permutations can share the same
+    memory. Use signflip() to get the sign structure for each block.
     */
     Tensor get_block(const cytnx_uint64 &idx = 0) const { return this->_impl->get_block(idx); };
     //================================
@@ -3978,6 +4287,9 @@ namespace cytnx {
             corresponding block is empty, it will return void type tensor if \p force is
                 set as true. Otherwise, it will trow the exception.)
         @return Tensor
+    @warning For fermions, the signflip is not included and has to be multiplied by the user! The
+    reason behind this is that several UniTensors in different permutations can share the same
+    memory. Use signflip() to get the sign structure for each block.
     */
     Tensor get_block(const std::vector<cytnx_int64> &qidx, const bool &force = false) const {
       return this->_impl->get_block(qidx, force);
@@ -3987,7 +4299,7 @@ namespace cytnx {
                      const bool &force = false) const {
       cytnx_error_msg(
         labels.size() != qidx.size(),
-        "[ERROR][get_block] length of lists must be the same for both lables and qnidices%s", "\n");
+        "[ERROR][get_block] length of lists must be the same for both labels and qidx%s", "\n");
       cytnx_error_msg(labels.size() != this->rank(),
                       "[ERROR][get_block] length of lists must be the rank (# of legs)%s", "\n");
 
@@ -4012,33 +4324,36 @@ namespace cytnx {
 
     /**
      * @see
-     * get_block(const std::vector<cytnx_int64> &qnum, const bool &force)const
+     * get_block(const std::vector<cytnx_int64> &qidx, const bool &force)const
      */
-    Tensor get_block(const std::initializer_list<cytnx_int64> &qnum,
+    Tensor get_block(const std::initializer_list<cytnx_int64> &qidx,
                      const bool &force = false) const {
-      std::vector<cytnx_int64> tmp = qnum;
+      std::vector<cytnx_int64> tmp = qidx;
       return get_block(tmp, force);
     }
 
     /**
      * @see
-     * get_block(const std::vector<cytnx_int64> &qnum, const bool &force)const
+     * get_block(const std::vector<cytnx_int64> &qidx, const bool &force)const
      */
-    Tensor get_block(const std::vector<cytnx_uint64> &qnum, const bool &force = false) const {
-      std::vector<cytnx_int64> iqnum(qnum.begin(), qnum.end());
-      return this->_impl->get_block(iqnum, force);
+    Tensor get_block(const std::vector<cytnx_uint64> &qidx, const bool &force = false) const {
+      std::vector<cytnx_int64> iqidx(qidx.begin(), qidx.end());
+      return this->_impl->get_block(iqidx, force);
     }
 
     Tensor get_block(const std::vector<std::string> &labels, const std::vector<cytnx_uint64> &qidx,
                      const bool &force = false) const {
-      std::vector<cytnx_int64> iqnum(qidx.begin(), qidx.end());
-      return this->get_block(labels, iqnum, force);
+      std::vector<cytnx_int64> iqidx(qidx.begin(), qidx.end());
+      return this->get_block(labels, iqidx, force);
     }
 
     /**
-    @brief Get the shared view of block for the given index.
+    @brief Get the shared view of the block for the given block index.
         @param[in] idx input the index you want to get the corresponding block
         @return const Tensor&
+    @warning For fermions, the signflip is not included and has to be multiplied by the user! The
+    reason behind this is that several UniTensors in different permutations can share the same
+    memory. Use signflip() to get the sign structure for each block.
     */
     const Tensor &get_block_(const cytnx_uint64 &idx = 0) const {
       return this->_impl->get_block_(idx);
@@ -4051,29 +4366,34 @@ namespace cytnx {
     Tensor &get_block_(const cytnx_uint64 &idx = 0) { return this->_impl->get_block_(idx); }
 
     /**
-    @brief Get the shared view of block for the given quantum indices.
+    @brief Get the shared view of the block for the given quantum indices.
         @param[in] qidx input the quantum indices you want to get the corresponding block.
         @param[in] force If force is true, it will return the tensor anyway (Even the
             corresponding block is empty, it will return void type tensor if \p force is
                 set as true. Otherwise, it will trow the exception.)
         @return Tensor&
+    @warning For fermions, the signflip is not included and has to be multiplied by the user! The
+    reason behind this is that several UniTensors in different permutations can share the same
+    memory. Use signflip() to get the sign structure for each block.
     */
     Tensor &get_block_(const std::vector<cytnx_int64> &qidx, const bool &force = false) {
       return this->_impl->get_block_(qidx, force);
     }
 
     /**
-    @brief Get the shared (data) view of block for the given quantum indices on given labels
+    @brief Get the shared (data) view of the block for the given quantum indices on given labels
         @param[in] labels the labels of the bonds.
         @param[in] qidx input the quantum indices you want to get the corresponding block.
         @param[in] force If force is true, it will return the tensor anyway (Even the
             corresponding block is empty, it will return void type tensor if \p force is
                 set as true. Otherwise, it will trow the exception.)
         @return Tensor&
-
         @note labels and qidx forming one to one pairs. e.g. it means get `qidx[i]` qnum at Bond
     `labels[i]`. Also note that the return Tensor will have axes in the same order specified by
     labels.
+    @warning For fermions, the signflip is not included and has to be multiplied by the user! The
+    reason behind this is that several UniTensors in different permutations can share the same
+    memory. Use signflip() to get the sign structure for each block.
 
     */
     // developer note: Tensor is not the same object (Thus Tensor instead of Tensor& ),
@@ -4082,7 +4402,7 @@ namespace cytnx {
                       const bool &force = false) {
       cytnx_error_msg(
         labels.size() != qidx.size(),
-        "[ERROR][get_block] length of lists must be the same for both lables and qnidices%s", "\n");
+        "[ERROR][get_block] length of lists must be the same for both labels and qidx%s", "\n");
       cytnx_error_msg(labels.size() != this->rank(),
                       "[ERROR][get_block] length of lists must be the rank (# of legs)%s", "\n");
 
@@ -4165,6 +4485,9 @@ namespace cytnx {
     deep copy of blocks.
     2. For non-symmetric UniTensor, it will return the deep copy of blocks.
         @return std::vector<Tensor>
+    @warning For fermions, the signflip is not included and has to be multiplied by the user! The
+    reason behind this is that several UniTensors in different permutations can share the same
+    memory. Use signflip() to get the sign structure for each block.
     */
     //[dev]
     std::vector<Tensor> get_blocks() const { return this->_impl->get_blocks(); }
@@ -4173,6 +4496,9 @@ namespace cytnx {
     @brief Get all the blocks of the UniTensor, inplacely.
         @see get_blocks()
         @param[in] silent whether need to print out the warning messages.
+    @warning For fermions, the signflip is not included and has to be multiplied by the user! The
+    reason behind this is that several UniTensors in different permutations can share the same
+    memory. Use signflip() to get the sign structure for each block.
     */
     //[dev]
     const std::vector<Tensor> &get_blocks_(const bool &silent = false) const {
@@ -4191,6 +4517,10 @@ namespace cytnx {
     @brief Put the block into the UniTensor with given index.
         @param[in] in the block you want to put into UniTensor
         @param[in] in the index of the UniTensor you want to put the block \p in in.
+    @warning For fermions, the signflip is not included and has to be multiplied by the user! Use
+    signflip() to get the sign, and multiply the block by -1 if the corresponding signflip is
+    true/ODD. The reason behind this is that several UniTensors in different permutations can share
+    the same memory.
     */
     UniTensor &put_block(const Tensor &in, const cytnx_uint64 &idx = 0) {
       this->_impl->put_block(in, idx);
@@ -4198,27 +4528,60 @@ namespace cytnx {
     }
 
     /**
-    @brief Put the block into the UniTensor with given quantum number.
-        @param[in] in_tens the block you want to put into UniTensor
-        @param[in] qidx the quantum indices of the UniTensor you want to put the block \p in_tens
-  in.
-  @warning @p force will be deprecated soon!
+     * @deprecated This function is deprecated. Please use \n
+     *   put_block(const Tensor &in, const cytnx_uint64 &idx) \n
+     *   instead.
+     */
+    [[deprecated(
+      "Please use "
+      "UniTensor &put_block(const Tensor &in, const cytnx_uint64 &idx) "
+      "instead.")]] UniTensor &
+      put_block(const Tensor &in, const cytnx_uint64 &idx, const bool &force) {
+      this->_impl->put_block(in, idx);
+      return *this;
+    }
+
+    /**
+    @brief Put the block into the UniTensor with given quantum indices.
+    @param[in] in_tens the block you want to put into UniTensor
+    @param[in] qidx the quantum indices of the UniTensor you want to put the block \p in_tens in.
+    @warning For fermions, the signflip is not included and has to be multiplied by the user! Use
+    signflip() to get the sign, and multiply the block by -1 if the corresponding signflip is
+    true/ODD. The reason behind this is that several UniTensors in different permutations can share
+    the same memory.
     */
-    UniTensor &put_block(const Tensor &in_tens, const std::vector<cytnx_int64> &qidx,
-                         const bool &force) {
-      this->_impl->put_block(in_tens, qidx, force);
+    UniTensor &put_block(const Tensor &in_tens, const std::vector<cytnx_int64> &qidx) {
+      this->_impl->put_block(in_tens, qidx);
+      return *this;
+    }
+
+    /**
+     * @deprecated This function is deprecated. Please use \n
+     *   put_block(const Tensor &in_tens, const std::vector<cytnx_int64> &qidx) \n
+     *   instead.
+     */
+    [[deprecated(
+      "Please use "
+      "UniTensor &put_block(const Tensor &in_tens, const std::vector<cytnx_int64> &qidx) "
+      "instead.")]] UniTensor &
+      put_block(const Tensor &in_tens, const std::vector<cytnx_int64> &qidx, const bool &force) {
+      this->_impl->put_block(in_tens, qidx);
       return *this;
     }
 
     /**
      * @brief Put the block into the UniTensor with given quantum indices, will copy the input
      * tensor.
+     * @warning For fermions, the signflip is not included and has to be multiplied by the user! Use
+     * signflip() to get the sign, and multiply the block by -1 if the corresponding signflip is
+     * true/ODD. The reason behind this is that several UniTensors in different permutations can
+     * share the same memory.
      */
     UniTensor &put_block(Tensor &in, const std::vector<std::string> &lbls,
-                         const std::vector<cytnx_int64> &qidx, const bool &force = false) {
+                         const std::vector<cytnx_int64> &qidx) {
       cytnx_error_msg(
         lbls.size() != qidx.size(),
-        "[ERROR][put_block] length of lists must be the same for both lables and qnidices%s", "\n");
+        "[ERROR][put_block] length of lists must be the same for both labels and qidx%s", "\n");
       cytnx_error_msg(lbls.size() != this->rank(),
                       "[ERROR][put_block] length of lists must be the rank (# of legs)%s", "\n");
 
@@ -4238,14 +4601,33 @@ namespace cytnx {
         // new_order[i] = new_loc;
         inv_order[new_loc] = i;
       }
-      this->_impl->put_block(in.permute(inv_order), new_qidx, force);
+      this->_impl->put_block(in.permute(inv_order), new_qidx);
       return *this;
     }
 
     /**
+     * @deprecated This function is deprecated. Please use \n
+     *   put_block(Tensor &in, const std::vector<std::string> &lbls, const std::vector<cytnx_int64>
+     * &qidx) \n instead.
+     */
+    [[deprecated(
+      "Please use "
+      "UniTensor &put_block(Tensor &in, const std::vector<std::string> &lbls, const "
+      "std::vector<cytnx_int64> &qidx) "
+      "instead.")]] UniTensor &
+      put_block(Tensor &in, const std::vector<std::string> &lbls,
+                const std::vector<cytnx_int64> &qidx, const bool &force) {
+      return put_block(in, lbls, qidx);
+    }
+
+    /**
     @brief Put the block into the UniTensor with given index, inplacely.
-        @note the put block will have shared view with the internal block, i.e. non-clone.
-        @see put_block(const Tensor &in, const cytnx_uint64 &idx)
+    @note the put block will have shared view with the internal block, i.e. non-clone.
+    @see put_block(const Tensor &in, const cytnx_uint64 &idx)
+    @warning For fermions, the signflip is not included and has to be multiplied by the user! Use
+    signflip() to get the sign, and multiply the block by -1 if the corresponding signflip is
+    true/ODD. The reason behind this is that several UniTensors in different permutations can share
+    the same memory.
         */
     UniTensor &put_block_(Tensor &in, const cytnx_uint64 &idx = 0) {
       this->_impl->put_block_(in, idx);
@@ -4254,25 +4636,45 @@ namespace cytnx {
 
     /**
     @brief Put the block into the UniTensor with given quantum indices, inplacely.
-        @note the put block will have shared view with the internal block, i.e. non-clone.
-        @see put_block(const Tensor &in, const cytnx_uint64 &idx)
-  @warning @p force will be deprecated soon!
-        */
-    UniTensor &put_block_(Tensor &in, const std::vector<cytnx_int64> &qidx, const bool &force) {
-      this->_impl->put_block_(in, qidx, force);
+    @note the put block will have shared view with the internal block, i.e. non-clone.
+    @see put_block(const Tensor &in, const cytnx_uint64 &idx)
+    @warning For fermions, the signflip is not included and has to be multiplied by the user! Use
+    signflip() to get the sign, and multiply the block by -1 if the corresponding signflip is
+    true/ODD. The reason behind this is that several UniTensors in different permutations can share
+    the same memory.
+    */
+    UniTensor &put_block_(Tensor &in, const std::vector<cytnx_int64> &qidx) {
+      this->_impl->put_block_(in, qidx);
+      return *this;
+    }
+
+    /**
+     * @deprecated This function is deprecated. Please use \n
+     *   put_block_(Tensor &in, const std::vector<cytnx_int64> &qidx) \n
+     *   instead.
+     */
+    [[deprecated(
+      "Please use "
+      "UniTensor &put_block_(Tensor &in, const std::vector<cytnx_int64> &qidx) "
+      "instead.")]] UniTensor &
+      put_block_(Tensor &in, const std::vector<cytnx_int64> &qidx, const bool &force) {
+      this->_impl->put_block_(in, qidx);
       return *this;
     }
 
     /**
      * @brief Put the block into the UniTensor with given quantum indices, inplacely.
      * @note the put block will have shared view with the internal block, i.e. non-clone.
+     * @warning For fermions, the signflip is not included and has to be multiplied by the user! Use
+     * signflip() to get the sign, and multiply the block by -1 if the corresponding signflip is
+     * true/ODD. The reason behind this is that several UniTensors in different permutations can
+     * share the same memory.
      */
     UniTensor &put_block_(Tensor &in, const std::vector<std::string> &lbls,
-                          const std::vector<cytnx_int64> &qidx, const bool &force = false) {
+                          const std::vector<cytnx_int64> &qidx) {
       cytnx_error_msg(
         lbls.size() != qidx.size(),
-        "[ERROR][put_block_] length of lists must be the same for both lables and qnidices%s",
-        "\n");
+        "[ERROR][put_block_] length of lists must be the same for both labels and qidx%s", "\n");
       cytnx_error_msg(lbls.size() != this->rank(),
                       "[ERROR][put_block_] length of lists must be the rank (# of legs)%s", "\n");
 
@@ -4293,15 +4695,88 @@ namespace cytnx {
         inv_order[new_loc] = i;
       }
       in.permute_(inv_order);
-      this->_impl->put_block_(in, new_qidx, force);
+      this->_impl->put_block_(in, new_qidx);
       in.permute_(new_order);
       return *this;
     }
+
+    /**
+     * @deprecated This function is deprecated. Please use \n
+     *   put_block_(Tensor &in, const std::vector<std::string> &lbls, const std::vector<cytnx_int64>
+     * &qidx) \n instead.
+     */
+    [[deprecated(
+      "Please use "
+      "UniTensor &put_block_(Tensor &in, const std::vector<std::string> &lbls, const "
+      "std::vector<cytnx_int64> &qidx) "
+      "instead.")]] UniTensor &
+      put_block_(Tensor &in, const std::vector<std::string> &lbls,
+                 const std::vector<cytnx_int64> &qidx, const bool &force) {
+      return put_block_(in, lbls, qidx);
+    }
+
+    /**
+    @brief get elements using Accessor (C++ API) / slices (python API)
+    @param[in] accessors the Accessor (C++ API) / slices (python API) to get the elements.
+    @return [UniTensor]
+    @see Tensor::get, UniTensor::operator[]
+    @note
+      1. The return will be a new UniTensor instance, which does not share memory with the current
+         UniTensor.
+
+      2. Equivalently, one can also use the [] operator to access elements.
+
+      3. For diagonal UniTensors, the accessor list can have either one element (to address the
+         diagonal elements), or two elements (in this case, the output will be a non-diagonal
+         UniTensor).
+    */
     UniTensor get(const std::vector<Accessor> &accessors) const {
       UniTensor out;
       out._impl = this->_impl->get(accessors);
       return out;
     }
+
+    /**
+    @brief get elements using Accessor (C++ API) / slices (python API)
+    @see get()
+    */
+    UniTensor operator[](const std::vector<cytnx::Accessor> &accessors) const {
+      UniTensor out;
+      out._impl = this->_impl->get(accessors);
+      return out;
+    }
+    UniTensor operator[](const std::initializer_list<cytnx::Accessor> &accessors) const {
+      std::vector<cytnx::Accessor> acc_in = accessors;
+      return this->get(acc_in);
+    }
+    UniTensor operator[](const std::vector<cytnx_int64> &accessors) const {
+      std::vector<cytnx::Accessor> acc_in;
+      for (cytnx_int64 i = 0; i < accessors.size(); i++) {
+        acc_in.push_back(cytnx::Accessor(accessors[i]));
+      }
+      return this->get(acc_in);
+    }
+    UniTensor operator[](const std::initializer_list<cytnx_int64> &accessors) const {
+      std::vector<cytnx_int64> acc_in = accessors;
+      return (*this)[acc_in];
+    }
+
+    /**
+    @brief set elements using Accessor (C++ API) / slices (python API)
+    @param[in] accessors the Accessor (C++ API) / slices (python API) to set the elements.
+    @param[in] rhs the tensor containing the values to set.
+    @return [UniTensor]
+    @see Tensor::set, UniTensor::operator[], UniTensor::get
+    @note
+      1. The return will be a new UniTensor instance, which does not share memory with the current
+         UniTensor.
+
+      2. Equivalently, one can also use the [] operator to access elements.
+
+      3. For diagonal UniTensors, the accessor list can have either one element (to address the
+         diagonal elements; rhs must be one-dimensional), or two elements (in this case, the
+         output will be a non-diagonal UniTensor; rhs must be two-dimensional).
+    */
     UniTensor &set(const std::vector<Accessor> &accessors, const Tensor &rhs) {
       this->_impl->set(accessors, rhs);
       return *this;
@@ -4309,10 +4784,10 @@ namespace cytnx {
     UniTensor &set(const std::vector<Accessor> &accessors, const UniTensor &rhs) {
       cytnx_error_msg(
         rhs.uten_type() != UTenType.Dense,
-        "[ERROR] cannot set elements from UniTensor with symmetry. Use at() instead.%s", "\n");
-      cytnx_error_msg(this->is_diag(), "[ERROR] cannot set UniTensor with is_diag=True.%s", "\n");
+        "[ERROR] Cannot set elements from UniTensor with symmetry. Use at() instead.%s", "\n");
+      cytnx_error_msg(this->is_diag(), "[ERROR] Cannot set UniTensor with is_diag=True.%s", "\n");
       cytnx_error_msg(rhs.is_diag(),
-                      "[ERROR] cannot set UniTensor. incoming UniTensor is_diag=True.%s", "\n");
+                      "[ERROR] Cannot set UniTensor. incoming UniTensor is_diag=True.%s", "\n");
 
       this->_impl->set(accessors, rhs.get_block());
       return *this;
@@ -4344,16 +4819,15 @@ namespace cytnx {
     }
 
     /**
-    @brief Convert the UniTensor to non-diagonal form.
-        @details to_dense() convert the UniTensor from diagonal form to non-diagonal structure.
-            That means input the UniTensor with \p is_diag = true to \p is_diag = false.
-        @pre
-            1. The UniTensor need to be Dense UniTensor, that means this function is only
-                    support for UTenType.Dense.
-            2. The UniTensor need to be diagonal form (that means is_diag is true.)
-        @return UniTensor
-        @see to_dense_(), is_diag()
-        */
+     * @brief Convert the UniTensor to non-diagonal form.
+     * @details Converts a UniTensor with \p is_diag = true to one with \p is_diag = false by
+     * expanding each block into a (diagonal) matrix.
+     * @note If the input tensor is already non-diagonal (\p is_diag = false), the input is
+     * returned. So every manipulation on the returned tensor will change the input tensor. Call \p
+     * clone() on the result if an independent copy is required.
+     * @return UniTensor
+     * @see to_dense_(), is_diag()
+     */
     UniTensor to_dense() {
       UniTensor out;
       out._impl = this->_impl->to_dense();
@@ -4361,9 +4835,9 @@ namespace cytnx {
     }
 
     /**
-    @brief Convert the UniTensor to non-diagonal form, inplacely.
-        @see to_dense(), is_diag()
-        */
+     * @brief Convert the UniTensor to non-diagonal form, inplacely.
+     * @see to_dense(), is_diag()
+     */
     UniTensor &to_dense_() {
       this->_impl->to_dense_();
       return *this;
@@ -4371,12 +4845,12 @@ namespace cytnx {
 
     /**
      * @deprecated This function is deprecated. Please use \n
-     *   combineBond(const std::vector<std::string> &indicators, const bool &force) \n
+     *   combineBond_(const std::vector<std::string> &indicators, const bool &force) \n
      *   instead.
      */
     [[deprecated(
       "Please use "
-      "combineBond(const std::vector<std::string> &indicators, const bool &force) "
+      "combineBond_(const std::vector<std::string> &indicators, const bool &force) "
       "instead.")]] void
       combineBonds(const std::vector<cytnx_int64> &indicators, const bool &force,
                    const bool &by_label) {
@@ -4385,12 +4859,12 @@ namespace cytnx {
 
     /**
     @deprecated This function is deprecated. Please use \n
-      combineBond(const std::vector<std::string> &indicators, const bool &force) \n
+      combineBond_(const std::vector<std::string> &indicators, const bool &force) \n
       instead.
        */
     [[deprecated(
       "Please use "
-      "combineBond(const std::vector<std::string> &indicators, const bool &force) "
+      "combineBond_(const std::vector<std::string> &indicators, const bool &force) "
       "instead.")]] void
       combineBonds(const std::vector<std::string> &indicators, const bool &force = false) {
       this->_impl->combineBonds(indicators, force);
@@ -4398,30 +4872,51 @@ namespace cytnx {
 
     /**
      * @deprecated This function is deprecated. Please use \n
-     *   combineBond(const std::vector<std::string> &indicators, const bool &force) \n
+     *   combineBond_(const std::vector<std::string> &indicators, const bool &force) \n
      *   instead.
      */
     [[deprecated(
       "Please use "
-      "combineBond(const std::vector<std::string> &indicators, const bool &force) "
+      "combineBond_(const std::vector<std::string> &indicators, const bool &force) "
       "instead.")]] void
       combineBonds(const std::vector<cytnx_int64> &indicators, const bool &force = false) {
       this->_impl->combineBonds(indicators, force);
     }
 
     /**
-    @brief Combine the sevral bonds of the UniTensor.
-        @param[in] indicators the labels of the lags you want to combine.
+    @brief Combine the sevral bonds of the UniTensor, in-place.
+        @param[in] indicators the labels of the legs you want to combine.
         @param[in] force If force is true, it will combine the bonds anyway even the direction
       of the bonds are same. After combining, the direction of the bonds will be set as
       same as the first bond.
         @pre
             1. The size of \p indicators need to >= 2.
             2. The UniTensor cannot be diagonal form (that means is_diag cannot be true.)
+        @return UniTensor& (self)
+        @see combineBond(const std::vector<std::string> &indicators, const bool &force) const
         */
-    UniTensor &combineBond(const std::vector<std::string> &indicators, const bool &force = false) {
+    UniTensor &combineBond_(const std::vector<std::string> &indicators, const bool &force = false) {
       this->_impl->combineBond(indicators, force);
       return *this;
+    }
+
+    /**
+    @brief Combine the sevral bonds of the UniTensor, out-of-place.
+        @param[in] indicators the labels of the legs you want to combine.
+        @param[in] force If force is true, it will combine the bonds anyway even the direction
+      of the bonds are same. After combining, the direction of the bonds will be set as
+      same as the first bond.
+        @pre
+            1. The size of \p indicators need to >= 2.
+            2. The UniTensor cannot be diagonal form (that means is_diag cannot be true.)
+        @return UniTensor a new UniTensor with the bonds combined; this UniTensor is unchanged.
+        @see combineBond_(const std::vector<std::string> &indicators, const bool &force)
+        */
+    UniTensor combineBond(const std::vector<std::string> &indicators,
+                          const bool &force = false) const {
+      UniTensor out = this->clone();
+      out.combineBond_(indicators, force);
+      return out;
     }
 
     /**
@@ -4494,6 +4989,9 @@ namespace cytnx {
         @pre
         The two UniTensor need to have same structure.
         @note Compared to Add(const UniTensor&)const, this is an inplace function.
+        @note internal/advanced: not a TN operation; python surface removed per #934; see
+        operator+(const UniTensor&, const UniTensor&) in include/linalg.hpp for the
+        full rationale.
         @see Add_(const Scalar&), Add(const UniTensor&)const, Add(const Scalar&)const ,
         operator+=(const UniTensor&), operator+=(const Scalar&), \ref operator+
         */
@@ -4515,6 +5013,9 @@ namespace cytnx {
         @pre
         The two UniTensor need to have same structure.
         @note Compared to Mul(const UniTensor&)const, this is an inplace function.
+        @note internal/advanced: not a TN operation; python surface removed per #934; see
+        operator+(const UniTensor&, const UniTensor&) in include/linalg.hpp for the
+        full rationale.
         @see Mul_(const Scalar&), Mul(const UniTensor&)const, Mul(const Scalar&)const ,
         operator*=(const UniTensor&), operator*=(const Scalar&), \ref operator*
         */
@@ -4536,6 +5037,9 @@ namespace cytnx {
         @pre
         The two UniTensor need to have same structure.
         @note Compared to Sub(const UniTensor&)const, this is an inplace function.
+        @note internal/advanced: not a TN operation; python surface removed per #934; see
+        operator+(const UniTensor&, const UniTensor&) in include/linalg.hpp for the
+        full rationale.
         @see Sub_(const Scalar&), Sub(const UniTensor&)const, Sub(const Scalar&)const ,
         operator-=(const UniTensor&), operator-=(const Scalar&), \ref operator-
         */
@@ -4557,6 +5061,9 @@ namespace cytnx {
         @pre
         The two UniTensor need to have same structure.
         @note Compared to Div(const UniTensor&)const, this is an inplace function.
+        @note internal/advanced: not a TN operation; python surface removed per #934; see
+        operator+(const UniTensor&, const UniTensor&) in include/linalg.hpp for the
+        full rationale.
         @see Div_(const Scalar&), Div(const UniTensor&)const, Div(const Scalar&)const ,
         operator/=(const UniTensor&), operator/=(const Scalar&), \ref operator/
         */
@@ -4638,6 +5145,9 @@ namespace cytnx {
         @pre
         The two UniTensor need to have same structure.
         @note Compared to Add_(const UniTensor&), this function will create a new UniTensor.
+        @note internal/advanced: not a TN operation; python surface removed per #934; see
+        operator+(const UniTensor&, const UniTensor&) in include/linalg.hpp for the
+        full rationale.
         @see Add_(const UniTensor&), Add_(const Scalar&), Add(const Scalar&)const ,
         operator+=(const UniTensor&), operator+=(const Scalar&), \ref operator+
         */
@@ -4668,6 +5178,9 @@ namespace cytnx {
         @pre
         The two UniTensor need to have same structure.
         @note Compared to Mul_(const UniTensor&), this function will create a new UniTensor.
+        @note internal/advanced: not a TN operation; python surface removed per #934; see
+        operator+(const UniTensor&, const UniTensor&) in include/linalg.hpp for the
+        full rationale.
         @see Mul_(const UniTensor&), Mul_(const Scalar&), Mul(const Scalar&)const ,
         operator*=(const UniTensor&), operator*=(const Scalar&), \ref operator*
         */
@@ -4698,6 +5211,9 @@ namespace cytnx {
         @pre
         The two UniTensor need to have same structure.
         @note Compared to Div_(const UniTensor&), this function will create a new UniTensor.
+        @note internal/advanced: not a TN operation; python surface removed per #934; see
+        operator+(const UniTensor&, const UniTensor&) in include/linalg.hpp for the
+        full rationale.
         @see Div_(const UniTensor&), Div_(const Scalar&), Div(const Scalar&)const ,
         operator/=(const UniTensor&), operator/=(const Scalar&), \ref operator/
         */
@@ -4728,6 +5244,9 @@ namespace cytnx {
         @pre
         The two UniTensor need to have same structure.
         @note Compared to Sub_(const UniTensor&), this function will create a new UniTensor.
+        @note internal/advanced: not a TN operation; python surface removed per #934; see
+        operator+(const UniTensor&, const UniTensor&) in include/linalg.hpp for the
+        full rationale.
         @see Sub_(const UniTensor&), Sub_(const Scalar&), Sub(const Scalar&)const ,
         operator-=(const UniTensor&), operator-=(const Scalar&), \ref operator-
         */
@@ -4752,8 +5271,23 @@ namespace cytnx {
         ||UT||_2
         \f]
         @return Tensor
+        @deprecated Use norm() instead, which returns a Scalar directly.
         */
-    Tensor Norm() const { return this->_impl->Norm(); };
+    [[deprecated("use norm() (returns Scalar) instead")]] Tensor Norm() const {
+      return this->_impl->Norm();
+    };
+
+    /**
+    @brief Return the norm of the UniTensor.
+        @details norm() return the 2-norm of the UniTensor \f$UT\f$ as a Scalar carrying the
+        UniTensor's own precision (Float for Float/ComplexFloat input, Double otherwise), so
+        `x /= x.norm()` stays dtype-preserving rather than promoting a Float UniTensor to Double.
+        \f[
+        ||UT||_2
+        \f]
+        @return Scalar
+        */
+    Scalar norm() const { return this->_impl->Norm().item(); };
 
     /**
     @brief The addition assignment operator of the UniTensor.
@@ -4974,16 +5508,17 @@ namespace cytnx {
 
     /**
     @brief Take the transpose of the UniTensor.
-    @details This function will take the transpose of the UniTensor. If the UniTensor is
-      tagged (i.e. the Bonds are directional), it will swap the direction of the Bonds but
-      the rowrank will not change. If the UniTensor is untagged (i.e. the Bonds are
-      BondType::BD_REG), it will change the rowrank to the opposite side.
-      For fermionic UniTensors, the index order will be reversed without sign flips, and the
-    direction of all Bonds will swapped.
-        @return UniTensor
+    @details This function takes the transpose of a UniTensor:
+      1)  The order of the indices is inverted.
+      2)  Incoming legs become outgoing ones, and vice versa.
+      3)  The rowrank is set to rank - old rowrank, such that left indices become right indices and
+          vice versa.
+    @return UniTensor
+    @note This function does not only exchange left- and right indices, but inverts the order of all
+    indices.
     @note Compared to Transpose_(), this function will return new UniTensor object.
-        @see Transpose_()
-        */
+    @see Transpose_()
+    */
     UniTensor Transpose() const {
       UniTensor out;
       out._impl = this->_impl->Transpose();
@@ -4992,10 +5527,11 @@ namespace cytnx {
 
     /**
     @brief Take the transpose of the UniTensor, inplacely.
-        @return UniTensor
+    @return UniTensor
+    @note This function inverts the order of all indices.
     @note Compared to Transpose(), this function is an inplace function.
-        @see Transpose()
-        */
+    @see Transpose()
+    */
     UniTensor &Transpose_() {
       this->_impl->Transpose_();
       return *this;
@@ -5065,14 +5601,6 @@ namespace cytnx {
         */
     UniTensor &Trace_(const std::string &a, const std::string &b) {
       this->_impl->Trace_(a, b);
-      if (this->uten_type() == UTenType.Block || this->uten_type() == UTenType.BlockFermionic) {
-        // handle if no leg left case for BlockUniTensor.
-        if (this->rank() == 0) {
-          DenseUniTensor *tmp = new DenseUniTensor();
-          tmp->_block = this->get_blocks_(true)[0];
-          this->_impl = boost::intrusive_ptr<UniTensor_base>(tmp);
-        }
-      }
       return *this;
     }
 
@@ -5087,23 +5615,17 @@ namespace cytnx {
         */
     UniTensor &Trace_(const cytnx_int64 &a = 0, const cytnx_int64 &b = 1) {
       this->_impl->Trace_(a, b);
-      if (this->uten_type() == UTenType.Block || this->uten_type() == UTenType.BlockFermionic) {
-        // handle if no leg left case for BlockUniTensor.
-        if (this->rank() == 0) {
-          DenseUniTensor *tmp = new DenseUniTensor();
-          tmp->_block = this->get_blocks_(true)[0];
-          this->_impl = boost::intrusive_ptr<UniTensor_base>(tmp);
-        }
-      }
       return *this;
     }
 
     /**
     @brief Take the conjugate transpose to the UniTensor.
-        @return UniTensor
-    @note Compared to Dagger_(), this function will create a new UniTensor ojbect.
-        @see Dagger_(), Transpose()
-        */
+    @return UniTensor
+    @note This function inverts the order of all indices.
+    @note Compared to Dagger_(), this function will create a new UniTensor object.
+    @note For fermionic UniTensors, the index order is reversed without sign flips.
+    @see Dagger_(), Transpose()
+    */
     UniTensor Dagger() const {
       UniTensor out;
       out._impl = this->_impl->Dagger();
@@ -5112,27 +5634,34 @@ namespace cytnx {
 
     /**
     @brief Take the conjugate transpose to the UniTensor, inplacely.
-        @return UniTensor&
+    @return UniTensor&
+    @note This function inverts the order of all indices.
     @note Compared to Dagger(), this is an inplace function.
-        @see Dagger()
-        */
+    @note For fermionic UniTensors, the index order is reversed without sign flips.
+    @see Dagger()
+    */
     UniTensor &Dagger_() {
       this->_impl->Dagger_();
       return *this;
     }
 
     /**
-     * @brief Set the UniTensor as a tagged UniTensor.
+     * @brief Set the UniTensor as a tagged UniTensor, in-place.
      * @details This function will set the untagged UniTensor(all of the Bonds are
      * BondType::BD_REG) ) to tagged UniTensor (all of the Bonds are BondType::BD_BRA or
      * BondType::BD_KET). And it will change the UniTensor to bra-ket form. See is_braket_form()
      * for more information.
      * @see is_braket_form()
      */
-    UniTensor &tag() {
-      this->_impl->tag();
+    UniTensor &tag_() {
+      this->_impl->tag_();
       return *this;
     }
+
+    /**
+     * @deprecated This function is deprecated. Please use tag_() instead.
+     */
+    [[deprecated("Please use tag_() instead.")]] UniTensor &tag() { return this->tag_(); }
 
     /**
      * @brief Take the power \p p of all elements
@@ -5184,7 +5713,7 @@ namespace cytnx {
      * @note C++: Deprecated soon, use at()
      */
     template <class T>
-    T get_elem(const std::vector<cytnx_uint64> &locator) const {
+    [[deprecated("Use at() instead.")]] T get_elem(const std::vector<cytnx_uint64> &locator) const {
       return this->at<T>(locator);
     }
 
@@ -5194,7 +5723,8 @@ namespace cytnx {
      * @note C++: Deprecated soon, use at()
      */
     template <class T2>
-    UniTensor &set_elem(const std::vector<cytnx_uint64> &locator, const T2 &rc) {
+    [[deprecated("Use at() instead.")]] UniTensor &set_elem(
+      const std::vector<cytnx_uint64> &locator, const T2 &rc) {
       // cytnx_error_msg(true,"[ERROR] invalid type%s","\n");
       this->at(locator) = rc;
       return *this;
@@ -5327,32 +5857,38 @@ namespace cytnx {
     void _Save(std::fstream &f) const;
     /// @endcond
 
-    UniTensor &convert_from(const UniTensor &rhs, const bool &force = false,
-                            const cytnx_double &tol = 1e-14) {
+    /**
+    @brief Copy data from a UniTensor of different type, in-place.
+    @details For example, if uTB is a BlockUniTensor and uTD is a DenseUniTensor of the same shape,
+    then uTD.convert_from_(uTB) makes uTD a sparse copy of uTB.
+    @param[in] rhs the UniTensor to copy from
+    @param[in] force if true, the compatibility of the input and output tensor structure is
+    not checked strictly; elements that do not exist in the output tensor are ignored in the input
+    tensor, even if they are not zero or small.
+    @param[in] tol applies if a denser UniTensor is converted to a sparser tensor structure; if an
+    element in the output tensor does not exist, the absolute value of the element in the input
+    tensor has to be <= \p tol. Otherwise an error is thrown. This is overwritten by force = true.
+    @return
+        [UniTensor] a reference to this UniTensor
+    */
+    UniTensor &convert_from_(const UniTensor &rhs, bool force = false, cytnx_double tol = 0.) {
       this->_impl->from_(rhs._impl, force, tol);
       return *this;
     }
 
-    // Generators:
     /**
-    @brief Generate a one-bond UniTensor with all elements set to zero.
-    @param[in] Nelem the number of elements.
-    @param[in] in_labels the labels of the UniTensor.
-    @param[in] dtype the data type of the UniTensor, see cytnx::Type for more information.
-    @param[in] device the device type of the UniTensor, see cytnx::Device for more information.
-    @param[in] name the name of the UniTensor.
-    @return
-        [UniTensor]
-
-    @see zeros(const cytnx_uint64 &Nelem, const unsigned int &dtype, const int &device)
+    @deprecated This function is deprecated. Please use \n
+      convert_from_(const UniTensor &rhs, bool force, cytnx_double tol)\n
+      instead.
     */
-    static UniTensor zeros(const cytnx_uint64 &Nelem,
-                           const std::vector<std::string> &in_labels = {},
-                           const unsigned int &dtype = Type.Double, const int &device = Device.cpu,
-                           const std::string &name = "") {
-      return UniTensor(cytnx::zeros(Nelem, dtype, device), false, -1, in_labels, name);
+    [[deprecated(
+      "Please use convert_from_(const UniTensor &rhs, bool force, cytnx_double tol) "
+      "instead.")]] UniTensor &
+      convert_from(const UniTensor &rhs, bool force = false, cytnx_double tol = 0.) {
+      return this->convert_from_(rhs, force, tol);
     }
 
+    // Generators:
     /**
     @brief Generate a UniTensor with all elements set to zero.
     @param[in] shape the shape of the UniTensor.
@@ -5368,47 +5904,35 @@ namespace cytnx {
     */
     static UniTensor zeros(const std::vector<cytnx_uint64> &shape,
                            const std::vector<std::string> &in_labels = {},
-                           const unsigned int &dtype = Type.Double, const int &device = Device.cpu,
+                           unsigned int dtype = Type.Double, int device = Device.cpu,
                            const std::string &name = "") {
       return UniTensor(cytnx::zeros(shape, dtype, device), false, -1, in_labels, name);
     }
-
-    /**
-    @brief Generate a one-bond UniTensor with all elements set to one.
-    @param[in] Nelem the number of elements.
-    @param[in] in_labels the labels of the UniTensor.
-    @param[in] dtype the data type of the UniTensor, see cytnx::Type for more information.
-    @param[in] device the device type of the UniTensor, see cytnx::Device for more information.
-    @param[in] name the name of the UniTensor.
-    @return
-        [UniTensor]
-    @see ones(const cytnx_uint64 &Nelem, const unsigned int &dtype, const int &device)
-    */
-    static UniTensor ones(const cytnx_uint64 &Nelem, const std::vector<std::string> &in_labels = {},
-                          const unsigned int &dtype = Type.Double, const int &device = Device.cpu,
-                          const std::string &name = "") {
-      return UniTensor(cytnx::ones(Nelem, dtype, device), false, -1, in_labels, name);
+    static UniTensor zeros(std::initializer_list<cytnx_uint64> shape,
+                           const std::vector<std::string> &in_labels = {},
+                           unsigned int dtype = Type.Double, int device = Device.cpu,
+                           const std::string &name = "") {
+      return zeros(std::vector<cytnx_uint64>(shape), in_labels, dtype, device, name);
     }
 
     /**
-    @brief Generate a identity UniTensor.
+    @brief Generate an identity UniTensor with two bonds.
     @param[in] dim the dimension of the diagnal.
-    @param[in] in_labels the labels of the UniTensor.
+    @param[in] in_labels the two labels of the UniTensor.
     @param[in] is_diag determine if the UniTensor is diagonal or not. Default is false.
     @param[in] dtype the data type of the UniTensor, see cytnx::Type for more information.
     @param[in] device the device type of the UniTensor, see cytnx::Device for more information.
     @param[in] name the name of the UniTensor.
     @return
         [UniTensor]
-    @note 2-bond if not diagonal. 1-bond if diagonal.
+    @note The resulting UniTensor has two bonds. The data is one-dimensional (two-dimensional) if
+    is_diag is true (false).
     */
-    static UniTensor identity(const cytnx_uint64 &dim,
-                              const std::vector<std::string> &in_labels = {},
-                              const cytnx_bool &is_diag = false,
-                              const unsigned int &dtype = Type.Double,
-                              const int &device = Device.cpu, const std::string &name = "") {
+    static UniTensor identity(cytnx_uint64 dim, const std::vector<std::string> &in_labels = {},
+                              cytnx_bool is_diag = false, unsigned int dtype = Type.Double,
+                              int device = Device.cpu, const std::string &name = "") {
       if (is_diag) {
-        return UniTensor(cytnx::ones(dim, dtype, device), is_diag, -1, in_labels, name);
+        return UniTensor(cytnx::ones({dim}, dtype, device), is_diag, -1, in_labels, name);
       } else {
         return UniTensor(cytnx::identity(dim, dtype, device), is_diag, -1, in_labels, name);
       }
@@ -5417,21 +5941,21 @@ namespace cytnx {
     /**
     @brief Generate a 2-bond identity UniTensor
     @param[in] dim the dimension of the diagnal.
-    @param[in] in_labels the labels of the UniTensor.
+    @param[in] in_labels the two labels of the UniTensor.
     @param[in] is_diag determine if the UniTensor is diagonal or not. Default is false.
     @param[in] dtype the data type of the UniTensor, see cytnx::Type for more information.
     @param[in] device the device type of the UniTensor, see cytnx::Device for more information.
     @param[in] name the name of the UniTensor.
     @return
         [UniTensor]
-    @note 2-bond if not diagonal. 1-bond if diagonal.
-    @see identity(Nelem, in_labels, is_diag, dtype, device, name)
-    Note:
-      This function is a alias of cytnx::UniTensor::identity().
+    @note The resulting UniTensor has two bonds. The data is one-dimensional (two-dimensional) if
+    is_diag is true (false).
+    @see cytnx::UniTensor::identity
+    @note This function is a alias of cytnx::UniTensor::identity().
     */
-    static UniTensor eye(const cytnx_uint64 &dim, const std::vector<std::string> &in_labels = {},
-                         const cytnx_bool &is_diag = false, const unsigned int &dtype = Type.Double,
-                         const int &device = Device.cpu, const std::string &name = "") {
+    static UniTensor eye(cytnx_uint64 dim, const std::vector<std::string> &in_labels = {},
+                         cytnx_bool is_diag = false, unsigned int dtype = Type.Double,
+                         int device = Device.cpu, const std::string &name = "") {
       return identity(dim, in_labels, is_diag, dtype, device, name);
     }
 
@@ -5449,38 +5973,45 @@ namespace cytnx {
     */
     static UniTensor ones(const std::vector<cytnx_uint64> &shape,
                           const std::vector<std::string> &in_labels = {},
-                          const unsigned int &dtype = Type.Double, const int &device = Device.cpu,
+                          unsigned int dtype = Type.Double, int device = Device.cpu,
                           const std::string &name = "") {
       return UniTensor(cytnx::ones(shape, dtype, device), false, -1, in_labels, name);
     }
+    static UniTensor ones(std::initializer_list<cytnx_uint64> shape,
+                          const std::vector<std::string> &in_labels = {},
+                          unsigned int dtype = Type.Double, int device = Device.cpu,
+                          const std::string &name = "") {
+      return ones(std::vector<cytnx_uint64>(shape), in_labels, dtype, device, name);
+    }
 
     /**
-    @brief Generate a one-bond UniTensor with all elements are arange from 0 to Nelem-1.
-    @details Generate a UniTensor with all elements are arange from 0 to Nelem-1 with double data
-    type on cpu device. The step is 1.
-    @param[in] Nelem the number of elements.
-    @param[in] in_labels the labels of the UniTensor.
+    @brief Create a rank-1 UniTensor with incremental unsigned integer elements in the range
+    [0,Nelem).
+    @details The elements are 0, 1, 2, ..., \p Nelem - 1.
+    @param[in] Nelem number of incremental elements.
+    @param[in] in_labels the label of the UniTensor.
     @param[in] name the name of the UniTensor.
     @return
         [UniTensor]
     @see arange(const cytnx_double &start, const cytnx_double &end, const cytnx_double &step, const
-    unsigned int &dtype, const int &device) \n
+    std::vector<std::string> &in_labels, const unsigned int &dtype, const int &device, const
+    std::string &name) \n
     @see arange(const cytnx_int64 &Nelem)
     */
-    static UniTensor arange(const cytnx_int64 &Nelem,
-                            const std::vector<std::string> &in_labels = {},
+    static UniTensor arange(cytnx_int64 Nelem, const std::vector<std::string> &in_labels = {},
                             const std::string &name = "") {
       return UniTensor(cytnx::arange(Nelem), false, -1, in_labels, name);
     }
 
     /**
-    @brief Generate a UniTensor with all elements are arange from \p start to \p end.
-    @details Generate a UniTensor with all elements are arange from \p start to \p end , the step is
-    \p step .
-    @param[in] start the start of the arange.
-    @param[in] end the end of the arange.
-    @param[in] step the step of the arange.
-    @param[in] in_labels the labels of the UniTensor.
+    @brief Create a rank-1 UniTensor with incremental elements in the range [\p start,\p end) with
+    given step-size \p step between elements.
+    @details The elements are \p start, \p start + \p step, \p start + 2 * \p step, ... The last
+    element is the largest one that is smaller than \p end.
+    @param[in] start start value of the range.
+    @param[in] end end value of the range (exclusive).
+    @param[in] step step-size between subsequent elements in the range.
+    @param[in] in_labels the label of the UniTensor.
     @param[in] dtype the data type of the UniTensor, see cytnx::Type for more information.
     @param[in] device the device type of the UniTensor, see cytnx::Device for more information.
     @param[in] name the name of the UniTensor.
@@ -5489,10 +6020,9 @@ namespace cytnx {
     @see arange(const cytnx_double &start, const cytnx_double &end, const cytnx_double &step, const
     unsigned int &dtype, const int &device)
     */
-    static UniTensor arange(const cytnx_double &start, const cytnx_double &end,
-                            const cytnx_double &step = 1,
+    static UniTensor arange(cytnx_double start, cytnx_double end, cytnx_double step = 1,
                             const std::vector<std::string> &in_labels = {},
-                            const unsigned int &dtype = Type.Double, const int &device = Device.cpu,
+                            unsigned int dtype = Type.Double, int device = Device.cpu,
                             const std::string &name = "") {
       return UniTensor(cytnx::arange(start, end, step, dtype, device), false, -1, in_labels, name);
     }
@@ -5516,11 +6046,10 @@ namespace cytnx {
     @see linspace(const cytnx_double &start, const cytnx_double &end, const cytnx_uint64 &Nelem,
     const bool &endpoint, const unsigned int &dtype, const int &device)
     */
-    static UniTensor linspace(const cytnx_double &start, const cytnx_double &end,
-                              const cytnx_uint64 &Nelem, const bool &endpoint = true,
-                              const std::vector<std::string> &in_labels = {},
-                              const unsigned int &dtype = Type.Double,
-                              const int &device = Device.cpu, const std::string &name = "") {
+    static UniTensor linspace(cytnx_double start, cytnx_double end, cytnx_uint64 Nelem,
+                              bool endpoint = true, const std::vector<std::string> &in_labels = {},
+                              unsigned int dtype = Type.Double, int device = Device.cpu,
+                              const std::string &name = "") {
       return UniTensor(cytnx::linspace(start, end, Nelem, endpoint, dtype, device), false, -1,
                        in_labels, name);
     }
@@ -5730,7 +6259,7 @@ namespace cytnx {
   /// @endcond
 
   /**
-  @brief Contract multiple UniTensor by tracing the ranks with common labels with pairwise
+  @brief Contract multiple UniTensor by tracing the indices with common labels with pairwise
   operation.
   @param in the Tensors.
   @param args the Tensors.
@@ -5767,7 +6296,5 @@ namespace cytnx {
   }
 
 }  // namespace cytnx
-
-#endif  // BACKEND_TORCH
 
 #endif  // CYTNX_UNITENSOR_H_

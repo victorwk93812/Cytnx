@@ -3,9 +3,7 @@
 #include "Tensor.hpp"
 #include "Generator.hpp"
 
-#ifdef BACKEND_TORCH
-#else
-  #include "backend/linalg_internal_interface.hpp"
+#include "backend/linalg_internal_interface.hpp"
 
 namespace cytnx {
   namespace linalg {
@@ -15,6 +13,10 @@ namespace cytnx {
 
       cytnx_error_msg(A.device() != b.device(),
                       "[Lsq] error, A and b should be on the same device!%s", "\n");
+      cytnx_error_msg(A.shape()[0] != b.shape()[0],
+                      "[Lsq] error, A and b must have the same number of rows.%s", "\n");
+      cytnx_error_msg(A.is_empty() || b.is_empty(),
+                      "[Lsq] error, Lstsq does not support zero-extent inputs.%s", "\n");
 
       cytnx_uint64 m = A.shape()[0];
       cytnx_uint64 n = A.shape()[1];
@@ -32,10 +34,12 @@ namespace cytnx {
       else
         bin = b.contiguous();
 
-      int type_ = A.dtype() < b.dtype() ? A.dtype() : b.dtype();
+      // promote across the real/complex boundary (e.g. ComplexFloat x Double -> ComplexDouble)
+      // rather than keeping the lower-enum operand type.
+      int type_ = Type.type_promote(A.dtype(), b.dtype());
 
       if (type_ > Type.Float) {
-        type_ = Type.Double;  // if the strongest type is < int, then convert to double
+        type_ = Type.Double;  // integer/bool promotions floor to double (BLAS-only kernels)
       }
 
       Ain = Ain.astype(type_);
@@ -49,9 +53,8 @@ namespace cytnx {
 
       std::vector<Tensor> out;
 
-      Tensor s =
-        zeros(m < n ? m : n, Ain.dtype() <= 2 ? Ain.dtype() + 2 : Ain.dtype(), Ain.device());
-      Tensor r = zeros(1, Type.Int64, Ain.device());
+      Tensor s = zeros({m < n ? m : n}, Type.to_real(Ain.dtype()), Ain.device());
+      Tensor r = zeros({1}, Type.Int64, Ain.device());
 
       if (A.device() == Device.cpu) {
         cytnx::linalg_internal::lii.Lstsq_ii[Ain.dtype()](
@@ -75,17 +78,16 @@ namespace cytnx {
         return out;
 
       } else {
-  #ifdef UNI_GPU
+#ifdef UNI_GPU
         cytnx_error_msg(
           true, "[ERROR] currently Lstsq for non-symmetric matrix is not supported.%s", "\n");
         return std::vector<Tensor>();
-  #else
+#else
         cytnx_error_msg(true, "[Lsq] fatal error,%s",
                         "try to call the gpu section without CUDA support.\n");
         return std::vector<Tensor>();
-  #endif
+#endif
       }
     }
   }  // namespace linalg
 }  // namespace cytnx
-#endif  // BACKEND_TORCH

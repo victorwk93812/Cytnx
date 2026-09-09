@@ -9,33 +9,25 @@
 #include <fstream>
 #include "utils/dynamic_arg_resolver.hpp"
 #include "Accessor.hpp"
+#include <type_traits>
 #include <utility>
 #include <vector>
 #include <initializer_list>
 #include <string>
 
-#ifdef BACKEND_TORCH
-#else
-
-  #include "backend/Scalar.hpp"
-  #include "backend/Storage.hpp"
-  #include "backend/Tensor_impl.hpp"
+#include "backend/Scalar.hpp"
+#include "backend/Storage.hpp"
+#include "backend/Tensor_impl.hpp"
 
 namespace cytnx {
 
   class Tensor;
 
-  ///@cond
-  // [Note] these are fwd from linalg.hpp
-  template <class T>
-  Tensor operator+(const Tensor &lhs, const T &rc);
-  template <class T>
-  Tensor operator-(const Tensor &lhs, const T &rhs);
-  template <class T>
-  Tensor operator*(const Tensor &lhs, const T &rhs);
-  template <class T>
-  Tensor operator/(const Tensor &lhs, const T &rhs);
-  ///@endcond
+  // [Note] The free `Tensor <op> T` operators declared in linalg.hpp are forward-declared below
+  // the class definition rather than here, because their constraint names Tensor::Tproxy, which
+  // is not available until Tensor is complete. Declaring them unconstrained here would defeat the
+  // constraint entirely: a differently-constrained declaration is a *distinct* template, so the
+  // unconstrained candidate would stay viable for every non-scalar T (#1003, Ian's review).
 
   /// @brief an tensor (multi-dimensional array)
   class Tensor {
@@ -232,25 +224,21 @@ namespace cytnx {
     //----------------------------------------
     template <class... Ts>
     Tproxy operator()(const std::string &e1, const Ts &...elems) {
-      // std::cout << e1 << std::endl;
       std::vector<cytnx::Accessor> tmp = Indices_resolver(e1, elems...);
       return (*this)[tmp];
     }
     template <class... Ts>
     Tproxy operator()(const cytnx_int64 &e1, const Ts &...elems) {
-      // std::cout << e1<< std::endl;
       std::vector<cytnx::Accessor> tmp = Indices_resolver(e1, elems...);
       return (*this)[tmp];
     }
     template <class... Ts>
     Tproxy operator()(const cytnx::Accessor &e1, const Ts &...elems) {
-      // std::cout << e1 << std::endl;
       std::vector<cytnx::Accessor> tmp = Indices_resolver(e1, elems...);
       return (*this)[tmp];
     }
     template <class... Ts>
     const Tproxy operator()(const std::string &e1, const Ts &...elems) const {
-      // std::cout << e1 << std::endl;
       std::vector<cytnx::Accessor> tmp = Indices_resolver(e1, elems...);
       return (*this)[tmp];
     }
@@ -379,14 +367,14 @@ namespace cytnx {
      * @param dtype[in] the data type of the binary file. This can be any of the type defined in
      *   cytnx::Type.
      * @param count[in] the number of elements to be loaded from the binary file. If set to -1,
-     *  all elements in the binary file will be loaded.
+     *  all elements in the binary file will be loaded. If set to 0, this returns an empty Tensor
+     *  with the requested dtype.
      * @return Tensor
      * @pre
      *  1. The @p dtype cannot be Type.Void.
      *  2. The @p dtype must be the same as the data type of the binary file.
-     *  3. The @p Nelem cannot be 0.
-     *  4. The @p Nelem cannot be larger than the number of elements in the binary file.
-     *  5. The file name @p fname must be valid.
+     *  3. The @p count cannot be larger than the number of elements in the binary file.
+     *  4. The file name @p fname must be valid.
      * @see cytnx::Tensor::Tofile
      */
     static Tensor Fromfile(const std::string &fname, const unsigned int &dtype,
@@ -447,11 +435,15 @@ namespace cytnx {
     #### output>
     \verbinclude example/Tensor/Init.py.out
     */
-    void Init(const std::vector<cytnx_uint64> &shape, const unsigned int &dtype = Type.Double,
-              const int &device = -1, const bool &init_zero = true) {
+    void Init(const std::vector<cytnx_uint64> &shape, unsigned int dtype = Type.Double,
+              int device = -1, bool init_zero = true) {
       boost::intrusive_ptr<Tensor_impl> tmp(new Tensor_impl());
       this->_impl = tmp;
       this->_impl->Init(shape, dtype, device, init_zero);
+    }
+    void Init(std::initializer_list<cytnx_uint64> shape, unsigned int dtype = Type.Double,
+              int device = -1, bool init_zero = true) {
+      this->Init(std::vector<cytnx_uint64>(shape), dtype, device, init_zero);
     }
     // void Init(const Storage& storage) {
     //   boost::intrusive_ptr<Tensor_impl> tmp(new Tensor_impl());
@@ -477,8 +469,13 @@ namespace cytnx {
      *   the content of Tensor will be un-initialized.
      * @see cytnx::Tensor::Init
      */
-    Tensor(const std::vector<cytnx_uint64> &shape, const unsigned int &dtype = Type.Double,
-           const int &device = -1, const bool &init_zero = 1)
+    Tensor(const std::vector<cytnx_uint64> &shape, unsigned int dtype = Type.Double,
+           int device = -1, bool init_zero = true)
+        : _impl(new Tensor_impl()) {
+      this->Init(shape, dtype, device, init_zero);
+    }
+    Tensor(std::initializer_list<cytnx_uint64> shape, unsigned int dtype = Type.Double,
+           int device = -1, bool init_zero = true)
         : _impl(new Tensor_impl()) {
       this->Init(shape, dtype, device, init_zero);
     }
@@ -516,20 +513,22 @@ namespace cytnx {
     // convert this->_impl->_storage._impl->Mem to a typed variant of pointers, excluding void*
     pointer_types ptr() const;
 
-    // convert this->_impl->_strorage->Mem to the given pointer type.
-    // Throws an exception if T does not match this->dtype
+    // Convert storage to the logical Cytnx element pointer type.
+    //
+    // Use ptr_as<T>() for host code and raw memory copies. For complex tensors, T is
+    // std::complex<...>. Use gpu_ptr_as<T>() for CUDA kernel code; for complex tensors, T is
+    // cuda::std::complex<...>. CUDA library APIs that require cuComplex ABI pointers should cast
+    // explicitly at the library-call boundary.
     template <typename T>
-    T *ptr_as(bool check_type = true) const {
-      if (check_type) {
-        cytnx_error_msg(this->dtype() != Type_class::cy_typeid_v<std::remove_cv_t<T>>,
-                        "[ERROR] Attempt to convert dtype %d (%s) to pointer of type %s",
-                        this->dtype(), Type_class::getname(this->dtype()).c_str(),
-                        Type_class::getname(Type_class::cy_typeid_v<std::remove_cv_t<T>>).c_str());
-      }
-      return reinterpret_cast<T *>(this->_impl->_storage._impl->data());
+    T *ptr_as() const {
+      cytnx_error_msg(this->dtype() != Type_class::cy_typeid_v<std::remove_cv_t<T>>,
+                      "[ERROR] Attempt to convert dtype %d (%s) to pointer of type %s",
+                      this->dtype(), Type_class::getname(this->dtype()).c_str(),
+                      Type_class::getname(Type_class::cy_typeid_v<std::remove_cv_t<T>>).c_str());
+      return static_cast<T *>(this->_impl->_storage._impl->data());
     }
 
-  #ifdef UNI_GPU
+#ifdef UNI_GPU
     // std::variant of pointers to Type_list_gpu, without void ....
     using gpu_pointer_types =
       make_variant_from_transform_t<typename internal::exclude_first<Type_list_gpu>::type,
@@ -538,20 +537,21 @@ namespace cytnx {
     // convert this->_impl->_storage->Mem to a typed variant of pointers, excluding void*
     gpu_pointer_types gpu_ptr() const;
 
-    // convert this->_impl->_strorage->Mem to the given pointer type.
-    // Throws an exception if T does not match this->dtype
+    // Convert storage to the CUDA kernel element pointer type.
+    //
+    // This is for CUDA kernel interfaces. Generic host code should use ptr_as<T>() so the logical
+    // Cytnx dtype mapping is checked. CUDA library APIs that require cuComplex ABI pointers should
+    // cast explicitly at the library-call boundary.
     template <typename T>
-    T *gpu_ptr_as(bool check_type = true) const {
-      if (check_type) {
-        cytnx_error_msg(
-          this->dtype() != Type_class::cy_typeid_gpu_v<std::remove_cv_t<T>>,
-          "[ERROR] Attempt to convert dtype %d (%s) to GPU pointer of type %s", this->dtype(),
-          Type_class::getname(this->dtype()).c_str(),
-          Type_class::getname(Type_class::cy_typeid_gpu_v<std::remove_cv_t<T>>).c_str());
-      }
-      return reinterpret_cast<T *>(this->_impl->_storage._impl->data());
+    T *gpu_ptr_as() const {
+      cytnx_error_msg(
+        this->dtype() != Type_class::cy_typeid_gpu_v<std::remove_cv_t<T>>,
+        "[ERROR] Attempt to convert dtype %d (%s) to GPU pointer of type %s", this->dtype(),
+        Type_class::getname(this->dtype()).c_str(),
+        Type_class::getname(Type_class::cy_typeid_gpu_v<std::remove_cv_t<T>>).c_str());
+      return static_cast<T *>(this->_impl->_storage._impl->data());
     }
-  #endif
+#endif
 
     /**
     @brief Convert a Storage to Tensor
@@ -601,10 +601,45 @@ namespace cytnx {
     const std::vector<cytnx_uint64> &shape() const { return this->_impl->shape(); }
 
     /**
+    @brief the storage strides of the Tensor
+    @return [std::vector<cytnx_int64>] for each logical axis, the distance in the
+    underlying storage between consecutive elements along that axis
+    @details cytnx tensors store a dense permutation of their logical axes, so the
+    stride of every axis is well defined (this is the layout Tensor::at indexes
+    through). For a contiguous tensor these are the row-major strides; for a
+    permuted (non-contiguous) view they reflect the permuted memory order.
+    */
+    std::vector<cytnx_int64> strides() const;
+
+    /**
         @brief the rank of the Tensor
         @return [cytnx_uint64] the rank of the Tensor
     */
-    cytnx_uint64 rank() const { return this->_impl->shape().size(); }
+    cytnx_uint64 rank() const { return this->_impl->rank(); }
+
+    /**
+    @brief Return the total number of logical elements in the Tensor.
+    @return [cytnx_uint64] 1 for a rank-0 scalar and 0 for a Tensor with any zero extent.
+    */
+    cytnx_uint64 size() const { return this->_impl->storage().size(); }
+
+    /**
+    @brief whether the Tensor is uninitialized.
+    @return [bool] true if the Tensor has Type.Void dtype.
+    */
+    bool is_void() const { return this->_impl->is_void(); }
+
+    /**
+    @brief whether the Tensor is an initialized rank-0 scalar Tensor
+    @return [bool] true if the Tensor has rank 0 and a non-void dtype
+    */
+    bool is_scalar() const { return this->_impl->is_scalar(); }
+
+    /**
+    @brief whether the Tensor is initialized and has no elements
+    @return [bool] true if the Tensor has a non-void dtype and size() == 0
+    */
+    bool is_empty() const { return !this->is_void() && this->size() == 0; }
 
     /**
     @brief return a clone of the current Tensor.
@@ -771,7 +806,6 @@ namespace cytnx {
     @param[in] new_shape the new shape of the Tensor.
     @pre
         1. The size of input and output Tensor should be the same.
-        2. \p new_shape cannot be empty.
     @see \link Tensor::reshape Tensor::reshape() \endlink
     @note
         Compare to reshape(), this function will not create a new Tensor,
@@ -805,7 +839,6 @@ namespace cytnx {
     template <class... Ts>
     Tensor &reshape_(const cytnx_int64 &e1, const Ts... elems) {
       std::vector<cytnx_int64> shape = dynamic_arg_int64_resolver(e1, elems...);
-      // std::cout << shape << std::endl;
       this->_impl->reshape_(shape);
       return *this;
     }
@@ -817,7 +850,6 @@ namespace cytnx {
     @return [Tensor]
     @pre
         1. The size of input and output Tensor should be the same.
-        2. \p new_shape cannot be empty.
     @note
         1. This function will not change the original Tensor.
         2. You can use Tensor::reshape_() to reshape the Tensor inplacely.
@@ -845,8 +877,7 @@ namespace cytnx {
      * @see reshape(const std::vector<cytnx_int64> &new_shape) const
      */
     Tensor reshape(const std::vector<cytnx_uint64> &new_shape) const {
-      std::vector<cytnx_int64> tmp(new_shape.size());
-      memcpy(&tmp[0], &new_shape[0], sizeof(cytnx_uint64) * new_shape.size());
+      std::vector<cytnx_int64> tmp(new_shape.begin(), new_shape.end());
       Tensor out;
       out._impl = this->_impl->reshape(tmp);
       return out;
@@ -935,6 +966,14 @@ namespace cytnx {
       return this->_impl->at<T>(locator);
     }
     /// @cond
+    template <class T>
+    T &at(const std::initializer_list<cytnx_uint64> &locator) {
+      return this->at<T>(std::vector<cytnx_uint64>(locator));
+    }
+    template <class T>
+    const T &at(const std::initializer_list<cytnx_uint64> &locator) const {
+      return this->at<T>(std::vector<cytnx_uint64>(locator));
+    }
     template <class T, class... Ts>
     const T &at(const cytnx_uint64 &e1, const Ts &...elems) const {
       std::vector<cytnx_uint64> argv = dynamic_arg_uint64_resolver(e1, elems...);
@@ -951,6 +990,12 @@ namespace cytnx {
     }
 
     Scalar::Sproxy at(const std::vector<cytnx_uint64> &locator) { return this->_impl->at(locator); }
+    const Scalar::Sproxy at(const std::initializer_list<cytnx_uint64> &locator) const {
+      return this->at(std::vector<cytnx_uint64>(locator));
+    }
+    Scalar::Sproxy at(const std::initializer_list<cytnx_uint64> &locator) {
+      return this->at(std::vector<cytnx_uint64>(locator));
+    }
     /// @endcond
 
     /**
@@ -994,11 +1039,15 @@ namespace cytnx {
     }
 
     const Scalar::Sproxy item() const {
+      cytnx_error_msg(this->_impl->storage().size() != 1, "[ERROR][Tensor.item]%s",
+                      "item can only be called from a Tensor with only one element\n");
       Scalar::Sproxy out(this->storage()._impl, 0);
       return out;
     }
 
     Scalar::Sproxy item() {
+      cytnx_error_msg(this->_impl->storage().size() != 1, "[ERROR][Tensor.item]%s",
+                      "item can only be called from a Tensor with only one element\n");
       Scalar::Sproxy out(this->storage()._impl, 0);
       return out;
     }
@@ -1008,10 +1057,13 @@ namespace cytnx {
     /**
     @brief get elements using Accessor (C++ API) / slices (python API)
     @param[in] accessors the Accessor (C++ API) / slices (python API) to get the elements.
+    @param[out] removed the indices that were removed from the original shape of the Tensor are
+    pushed to the end of this vector. Usually, an empty vector should be passed.
     @return [Tensor]
     @see \link cytnx::Accessor Accessor\endlink for cordinate with Accessor in C++ API.
     @note
-        1. the return will be a new Tensor instance, which not share memory with the current Tensor.
+        The return will be a new Tensor instance, which does not share memory with the current
+    Tensor.
 
     ## Equivalently:
         One can also using more intruisive way to get the slice using [] operator.
@@ -1026,9 +1078,16 @@ namespace cytnx {
     #### output>
     \verbinclude example/Tensor/get.py.out
     */
+    Tensor get(const std::vector<cytnx::Accessor> &accessors,
+               std::vector<cytnx_int64> &removed) const {
+      Tensor out;
+      out._impl = this->_impl->get(accessors, removed);
+      return out;
+    }
     Tensor get(const std::vector<cytnx::Accessor> &accessors) const {
       Tensor out;
-      out._impl = this->_impl->get(accessors);
+      std::vector<cytnx_int64> removed;
+      out._impl = this->_impl->get(accessors, removed);
       return out;
     }
 
@@ -1443,12 +1502,13 @@ namespace cytnx {
      */
     void append(const Tensor &rhs) {
       // Tensor in;
+      // check Tensor in shape:
+      cytnx_error_msg(rhs.is_void() || this->is_void(), "[ERROR] try to append a null Tensor.%s",
+                      "\n");
+      cytnx_error_msg(this->is_scalar(), "[ERROR] try to append to a rank-0 Tensor.%s", "\n");
       if (!this->is_contiguous()) this->contiguous_();
 
-      // check Tensor in shape:
-      cytnx_error_msg(rhs.shape().size() == 0 || this->shape().size() == 0,
-                      "[ERROR] try to append a null Tensor.%s", "\n");
-      cytnx_error_msg(rhs.shape().size() != (this->shape().size() - 1),
+      cytnx_error_msg(rhs.rank() != this->rank() - 1,
                       "[ERROR] try to append a Tensor with rank not match.%s", "\n");
       cytnx_uint64 Nelem = 1;
       for (unsigned int i = 0; i < rhs.shape().size(); i++) {
@@ -1464,7 +1524,7 @@ namespace cytnx {
         in = rhs.astype(this->dtype());
         if (!in.is_contiguous()) in.contiguous_();
       } else {
-        if (!in.is_contiguous())
+        if (!rhs.is_contiguous())
           in = rhs.contiguous();
         else
           in = rhs;
@@ -1504,13 +1564,13 @@ namespace cytnx {
      * @see append(const Tensor &rhs)
      */
     void append(const Storage &srhs) {
+      // check Tensor in shape:
+      cytnx_error_msg(this->is_void(), "[ERROR] try to append to an uninitialized Tensor.%s", "\n");
+      cytnx_error_msg(srhs.size() == 0, "[ERROR] try to append an empty Storage.%s", "\n");
+      cytnx_error_msg(this->rank() != 2,
+                      "[ERROR] append a storage to Tensor can only accept rank-2 Tensor.%s", "\n");
       if (!this->is_contiguous()) this->contiguous_();
 
-      // check Tensor in shape:
-      cytnx_error_msg(srhs.size() == 0 || this->shape().size() == 0,
-                      "[ERROR] try to append a null Tensor.%s", "\n");
-      cytnx_error_msg((this->shape().size() - 1) != 1,
-                      "[ERROR] append a storage to Tensor can only accept rank-2 Tensor.%s", "\n");
       cytnx_error_msg(this->shape().back() != srhs.size(), "[ERROR] Tensor dmension mismatch!%s",
                       "\n");
 
@@ -1567,7 +1627,8 @@ namespace cytnx {
      */
     template <class T>
     void append(const T &rhs) {
-      cytnx_error_msg(this->shape().size() != 1,
+      cytnx_error_msg(this->is_void(), "[ERROR] try to append to an uninitialized Tensor.%s", "\n");
+      cytnx_error_msg(this->rank() != 1,
                       "[ERROR] trying to append a scalar into multidimentional Tensor is not "
                       "allow.\n Only rank-1 Tensor can accept scalar append.%s",
                       "\n");
@@ -1663,8 +1724,17 @@ namespace cytnx {
     /**
      * @brief the Norm member function. Same as linalg::Norm(const Tensor &Tin), where \p Tin is
      * the current Tensor.
+     * @deprecated Use norm() instead, which returns a Scalar directly.
      */
-    Tensor Norm() const;
+    [[deprecated("use norm() (returns Scalar) instead")]] Tensor Norm() const;
+
+    /**
+     * @brief the norm member function. Same as linalg::norm(const Tensor &Tin), where \p Tin is
+     * the current Tensor. Returns the 2-norm as a Scalar carrying the tensor's own precision
+     * (Float for Float/ComplexFloat input, Double otherwise), so `x /= x.norm()` stays
+     * dtype-preserving rather than promoting a Float tensor to Double.
+     */
+    Scalar norm() const;
 
     /**
      * @brief the Pow member function. Same as linalg::Pow(const Tensor &Tin, const cytnx_double
@@ -1710,6 +1780,47 @@ namespace cytnx {
 
   };  // class Tensor
 
+  // Scalar-like operand concepts for the free Tensor / UniTensor arithmetic and comparison
+  // operators. They live here, after the class, because cytnx_scalar_like names Tensor::Tproxy
+  // and so needs Tensor to be complete; linalg.hpp includes this header and reuses them.
+  //
+  // Each concept admits exactly the operand types the corresponding operators are instantiated
+  // for, so an unsupported operand is rejected at overload resolution instead of surviving to a
+  // link error. Widening one without adding the matching explicit instantiation reintroduces
+  // precisely that failure (#1003, operator hygiene -- Ian's review).
+
+  /// @cond
+  // Plain scalar values: the cytnx dtype scalars and cytnx::Scalar. This is the operand set of
+  // `operator%` (Tensor and UniTensor) and `operator==` (Tensor), which have no element-proxy
+  // instantiations -- see Mod.cpp and Cpr.cpp.
+  template <class T>
+  concept cytnx_scalar_value =
+    CytnxType<std::remove_cvref_t<T>> || std::is_same_v<std::remove_cvref_t<T>, Scalar>;
+
+  // Adds both element proxies: the operand set of the free Tensor `+ - * /` operators.
+  template <class T>
+  concept cytnx_scalar_like =
+    cytnx_scalar_value<T> || std::is_same_v<std::remove_cvref_t<T>, Tensor::Tproxy> ||
+    std::is_same_v<std::remove_cvref_t<T>, Scalar::Sproxy>;
+
+  // Adds only the Scalar proxy: the operand set of the free UniTensor `+ - * /` operators, which
+  // are instantiated for Scalar::Sproxy but never for Tensor::Tproxy -- see Add.cpp.
+  template <class T>
+  concept cytnx_unitensor_scalar_like =
+    cytnx_scalar_value<T> || std::is_same_v<std::remove_cvref_t<T>, Scalar::Sproxy>;
+
+  // [Note] these are fwd from linalg.hpp; the constraint must match linalg.hpp exactly, or the
+  // two declarations become distinct overloads and the unconstrained one stays viable.
+  template <cytnx_scalar_like T>
+  Tensor operator+(const Tensor &lhs, const T &rc);
+  template <cytnx_scalar_like T>
+  Tensor operator-(const Tensor &lhs, const T &rhs);
+  template <cytnx_scalar_like T>
+  Tensor operator*(const Tensor &lhs, const T &rhs);
+  template <cytnx_scalar_like T>
+  Tensor operator/(const Tensor &lhs, const T &rhs);
+  /// @endcond
+
   Tensor operator+(const Tensor &lhs, const Tensor::Tproxy &rhs);
   Tensor operator-(const Tensor &lhs, const Tensor::Tproxy &rhs);
   Tensor operator*(const Tensor &lhs, const Tensor::Tproxy &rhs);
@@ -1726,7 +1837,5 @@ namespace cytnx {
   ///@endcond
   //{ os << Tensor(in);};
 }  // namespace cytnx
-
-#endif  // BACKEND_TORCH
 
 #endif  // CYTNX_TENSOR_H_

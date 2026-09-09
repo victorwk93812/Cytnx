@@ -7,10 +7,36 @@ start_time=$(date +%s)
 # `--config-settings` overwrites the whole list setting, like
 # `skbuild.cmake.args`, so the whole list setting have to be re-assigned even if
 # only one value in the list is changed.
-$PYTHON -m pip install . -vv --no-deps --ignore-installed \
-  --config-settings skbuild.build-dir=build \
-  --config-settings "skbuild.cmake.args=--preset=$CMAKE_PRESET" \
-  --config-settings "skbuild.cmake.args=-G Unix Makefiles"
+install_log=$(mktemp)
+
+run_pip_install() {
+  set -o pipefail
+  # meta.yaml sets CYTNX_HPTT_ISA_OPTION for the architectures HPTT has
+  # hand-vectorized kernels for, and leaves it unset elsewhere so those
+  # builds keep HPTT's scalar fallback.
+  local isa_args=()
+  if [ -n "${CYTNX_HPTT_ISA_OPTION:-}" ]; then
+    isa_args=(--config-settings "skbuild.cmake.args=-D${CYTNX_HPTT_ISA_OPTION}=ON")
+  fi
+  $PYTHON -m pip install . -vv --no-deps --ignore-installed \
+    --config-settings skbuild.build-dir=build \
+    --config-settings "skbuild.cmake.args=--preset=$CMAKE_PRESET" \
+    --config-settings "skbuild.cmake.args=-G Unix Makefiles" \
+    "${isa_args[@]}" 2>&1 | tee "$install_log"
+  local status=$?
+  set +o pipefail
+  return $status
+}
+
+echo "Python version: $($PYTHON -V 2>&1)"
+echo "pip version: $($PYTHON -m pip --version 2>&1)"
+
+if ! run_pip_install; then
+  echo "pip install failed."
+  echo "Last 200 lines of pip install output:"
+  tail -n 200 "$install_log"
+  exit 1
+fi
 
 end_time=$(date +%s)
 echo "Execution time: $((end_time - start_time)) seconds"

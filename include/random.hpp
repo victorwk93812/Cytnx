@@ -10,10 +10,7 @@
 #include "Tensor.hpp"
 #include "UniTensor.hpp"
 
-#ifdef BACKEND_TORCH
-#else
-
-  #include "backend/Storage.hpp"
+#include "backend/Storage.hpp"
 
 namespace cytnx {
   /**
@@ -217,13 +214,15 @@ namespace cytnx {
     ///@cond
     // this is going to deprecated:
     template <class T>
-    void Make_normal(T &In, const double &mean, const double &std,
-                     const unsigned int &seed = __static_random_device()) {
+    [[deprecated("Use random::normal_ instead")]] void Make_normal(
+      T &In, const double &mean, const double &std,
+      const unsigned int &seed = __static_random_device()) {
       normal_(In, mean, std, seed);
     }
     template <class T>
-    void Make_uniform(T &In, const double &low, const double &high,
-                      const unsigned int &seed = __static_random_device()) {
+    [[deprecated("Use random::uniform_ instead")]] void Make_uniform(
+      T &In, const double &low, const double &high,
+      const unsigned int &seed = __static_random_device()) {
       uniform_(In, low, high, seed);
     }
 
@@ -231,7 +230,5 @@ namespace cytnx {
 
   }  // namespace random
 }  // namespace cytnx
-
-#endif  // BACKEND_TORCH
 
 #endif  // CYTNX_RANDOM_H_

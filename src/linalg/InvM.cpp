@@ -1,19 +1,14 @@
 #include "linalg.hpp"
 
 #include "Tensor.hpp"
-using namespace std;
 
-#ifdef BACKEND_TORCH
-#else
-  #include "backend/linalg_internal_interface.hpp"
+#include "backend/linalg_internal_interface.hpp"
 
 namespace cytnx {
   namespace linalg {
     Tensor InvM(const Tensor &Tin) {
       cytnx_error_msg(Tin.shape().size() != 2,
                       "[InvM] error, InvM can only operate on rank-2 Tensor.%s", "\n");
-      // cytnx_error_msg(!Tin.is_contiguous(), "[InvM] error tensor must be contiguous. Call
-      // Contiguous_() or Contiguous() first%s","\n");
 
       cytnx_error_msg(Tin.shape()[0] != Tin.shape()[1],
                       "[InvM] error, the size of last two rank should be the same.%s", "\n");
@@ -25,6 +20,7 @@ namespace cytnx {
         out = Tin.clone();
 
       if (Tin.dtype() > 4) out = out.astype(Type.Double);
+      if (out.is_empty()) return out;
 
       if (Tin.device() == Device.cpu) {
         cytnx::linalg_internal::lii.InvM_inplace_ii[out.dtype()](out._impl->storage()._impl,
@@ -33,16 +29,16 @@ namespace cytnx {
         return out;
 
       } else {
-  #ifdef UNI_GPU
+#ifdef UNI_GPU
         checkCudaErrors(cudaSetDevice(out.device()));
         cytnx::linalg_internal::lii.cuInvM_inplace_ii[out.dtype()](out._impl->storage()._impl,
                                                                    out.shape().back());
         return out;
-  #else
+#else
         cytnx_error_msg(true, "[InvM] fatal error,%s",
                         "try to call the gpu section without CUDA support.\n");
         return Tensor();
-  #endif
+#endif
       }
     }
 
@@ -56,10 +52,10 @@ namespace cytnx {
         tmp.contiguous_();
       }
 
-      vector<cytnx_uint64> tmps = tmp.shape();
-      vector<cytnx_int64> oldshape(tmps.begin(), tmps.end());
+      std::vector<cytnx_uint64> tmps = tmp.shape();
+      std::vector<cytnx_int64> oldshape(tmps.begin(), tmps.end());
       tmps.clear();
-      vector<string> oldlabel = Tin.labels();
+      std::vector<std::string> oldlabel = Tin.labels();
 
       // collapse as Matrix:
       cytnx_int64 rowdim = 1;
@@ -74,24 +70,31 @@ namespace cytnx {
     }
 
     UniTensor InvM(const UniTensor &Tin) {
-      cytnx_error_msg(Tin.rowrank() < 1 || Tin.rank() == 1,
-                      "[InvM_][ERROR] InvM for UniTensor should have rank>1 and rowrank>0%s", "\n");
-
+      cytnx_error_msg(Tin.rank() <= 1,
+                      "[ERROR][InvM] Input UniTensor should have rank>1, but rank is %d\n",
+                      Tin.rank());
+      cytnx_error_msg(Tin.rowrank() < 1,
+                      "[ERROR][InvM] Input UniTensor should have rowrank>0, but rowrank is %d\n",
+                      Tin.rowrank());
+      cytnx_error_msg(Tin.rowrank() >= Tin.rank(),
+                      "[ERROR][InvM] Input UniTensor should have rowrank<rank, but rowrank is %d "
+                      "and rank is %d\n",
+                      Tin.rowrank(), Tin.rank());
       cytnx_error_msg(Tin.is_diag(),
-                      "[InvM_[ERROR] InvM for diagonal UniTensor is trivial and currently not "
-                      "support. Use other manipulation.%s",
+                      "[ERROR][InvM] Input UniTensor is diagonal, so InvM is trivial and not "
+                      "supported. Use other manipulation.%s",
                       "\n");
+
       UniTensor outCyT;
       if (Tin.uten_type() == UTenType.Dense) {
         _InvM_Dense_UT(outCyT, Tin);
         return outCyT;
       } else {
-        cytnx_error_msg(true, "[ERROR] InvM only supports Dense UniTensors.%s", "\n");
+        cytnx_error_msg(true, "[ERROR][InvM] UniTensor type '%s' not supported\n",
+                        Tin.uten_type_str().c_str());
         return UniTensor();
       }
     }
 
   }  // namespace linalg
 }  // namespace cytnx
-
-#endif  // BACKEND_TORCH
